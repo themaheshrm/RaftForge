@@ -1,0 +1,102 @@
+// Client-facing KV API. All operations are linearizable.
+//
+// Exactly-once writes (§8 of the paper, §6.3 of Ongaro's thesis): a client
+// first calls RegisterSession, then tags every write with (client_id, seq),
+// seq starting at 1 and increasing by 1 per new operation. Retrying the
+// same operation reuses the same seq; the server replays the cached result
+// instead of applying it twice.
+syntax = "proto3";
+
+package raftkv.kv.v1;
+
+option go_package = "github.com/themaheshrm/RaftForge/proto/kvpb";
+
+service KV {
+  rpc RegisterSession(RegisterSessionRequest) returns (RegisterSessionResponse);
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc Put(PutRequest) returns (PutResponse);
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+  rpc CompareAndSwap(CompareAndSwapRequest) returns (CompareAndSwapResponse);
+}
+
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  STATUS_OK = 1;
+  // This server is not the leader. Retry at leader_hint if set. The
+  // operation was not applied.
+  STATUS_NOT_LEADER = 2;
+  // Leadership was lost after the operation was proposed. It may or may not
+  // have been applied; retrying with the same (client_id, seq) is safe.
+  STATUS_RETRY = 3;
+  // The session was evicted; exactly-once can no longer be guaranteed for
+  // it. Register a new session.
+  STATUS_SESSION_EXPIRED = 4;
+}
+
+// Session identifies a write for deduplication.
+message Session {
+  uint64 client_id = 1;
+  uint64 seq = 2;
+}
+
+message ResponseHeader {
+  Status status = 1;
+  string leader_hint = 2; // node ID of the leader, if known
+}
+
+message RegisterSessionRequest {}
+
+message RegisterSessionResponse {
+  ResponseHeader header = 1;
+  uint64 client_id = 2; // the log index of the registration entry
+}
+
+message GetRequest {
+  string key = 1;
+}
+
+message GetResponse {
+  ResponseHeader header = 1;
+  bool found = 2;
+  bytes value = 3;
+}
+
+message PutRequest {
+  Session session = 1;
+  string key = 2;
+  bytes value = 3;
+}
+
+message PutResponse {
+  ResponseHeader header = 1;
+}
+
+message DeleteRequest {
+  Session session = 1;
+  string key = 2;
+}
+
+message DeleteResponse {
+  ResponseHeader header = 1;
+  bool deleted = 2; // false if the key did not exist
+}
+
+// CompareAndSwap sets key to new_value iff the current state matches:
+//   expect_absent == true  -> succeeds iff key does not exist
+//   expect_absent == false -> succeeds iff key exists and equals expected_value
+message CompareAndSwapRequest {
+  Session session = 1;
+  string key = 2;
+  bytes expected_value = 3;
+  bool expect_absent = 4;
+  bytes new_value = 5;
+}
+
+message CompareAndSwapResponse {
+  ResponseHeader header = 1;
+  bool succeeded = 2;
+  // State of the key before the operation, so a failed CAS can retry
+  // without an extra Get.
+  bool found = 3;
+  bytes current_value = 4;
+}

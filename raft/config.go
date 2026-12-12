@@ -1,0 +1,127 @@
+package raft
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Config holds everything a Raft node needs. All side effects are injected.
+type Config struct {
+	// ID is this node's identity. It must appear in Peers.
+	ID NodeID
+	// Peers is the full static membership, including ID.
+	Peers []NodeID
+
+	// Each election timeout is drawn uniformly from
+	// [ElectionTimeoutMin, ElectionTimeoutMax) every time the timer is reset
+	// (§5.2 "randomized election timeouts").
+	ElectionTimeoutMin time.Duration
+	ElectionTimeoutMax time.Duration
+	// HeartbeatInterval is how often an idle leader sends empty
+	// AppendEntries (Fig2/Leaders.1 "repeat during idle periods to prevent
+	// election timeouts"). It must be well below ElectionTimeoutMin
+	// (§5.6: broadcastTime ≪ electionTimeout ≪ MTBF); ≤ min/3 is a good rule.
+	HeartbeatInterval time.Duration
+	// RPCTimeout bounds each outbound RPC. Zero means HeartbeatInterval*2.
+	RPCTimeout time.Duration
+
+	// MaxEntriesPerAppend caps entries per AppendEntries. Zero means 64.
+	MaxEntriesPerAppend int
+	// ApplyBuffer is the apply channel's buffer size. Zero means 128.
+	ApplyBuffer int
+
+	Clock     Clock
+	Rand      Rand
+	Transport Transport
+	Storage   Storage
+}
+
+// DefaultTimeouts returns the paper's suggested values (§9.3: 150–300ms).
+func DefaultTimeouts() (electionMin, electionMax, heartbeat time.Duration) {
+	return 150 * time.Millisecond, 300 * time.Millisecond, 50 * time.Millisecond
+}
+
+// Validate reports every configuration error at once.
+func (c *Config) Validate() error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+
+	if c.ID == None {
+		add("ID must be set")
+	}
+	seen := make(map[NodeID]bool, len(c.Peers))
+	for _, p := range c.Peers {
+		if p == None {
+			add("Peers contains an empty ID")
+			continue
+		}
+		if seen[p] {
+			add("Peers contains duplicate ID %q", p)
+		}
+		seen[p] = true
+	}
+	if c.ID != None && !seen[c.ID] {
+		add("ID %q is not in Peers", c.ID)
+	}
+
+	if c.ElectionTimeoutMin <= 0 {
+		add("ElectionTimeoutMin must be > 0, got %v", c.ElectionTimeoutMin)
+	}
+	// Strictly greater: with min == max all nodes time out together and
+	// split votes repeat forever, which is what §5.2 randomization prevents.
+	if c.ElectionTimeoutMax <= c.ElectionTimeoutMin {
+		add("ElectionTimeoutMax (%v) must be > ElectionTimeoutMin (%v)", c.ElectionTimeoutMax, c.ElectionTimeoutMin)
+	}
+	if c.HeartbeatInterval <= 0 {
+		add("HeartbeatInterval must be > 0, got %v", c.HeartbeatInterval)
+	} else if c.HeartbeatInterval >= c.ElectionTimeoutMin {
+		add("HeartbeatInterval (%v) must be < ElectionTimeoutMin (%v), or followers time out under a healthy leader",
+			c.HeartbeatInterval, c.ElectionTimeoutMin)
+	}
+	if c.RPCTimeout < 0 {
+		add("RPCTimeout must be >= 0, got %v", c.RPCTimeout)
+	}
+	if c.MaxEntriesPerAppend < 0 {
+		add("MaxEntriesPerAppend must be >= 0, got %d", c.MaxEntriesPerAppend)
+	}
+	if c.ApplyBuffer < 0 {
+		add("ApplyBuffer must be >= 0, got %d", c.ApplyBuffer)
+	}
+
+	if c.Clock == nil {
+		add("Clock must be set")
+	}
+	if c.Rand == nil {
+		add("Rand must be set")
+	}
+	if c.Transport == nil {
+		add("Transport must be set")
+	}
+	if c.Storage == nil {
+		add("Storage must be set")
+	}
+	return errors.Join(errs...)
+}
+
+// withDefaults returns a copy of c with zero-valued optional fields filled.
+func (c Config) withDefaults() Config {
+	if c.RPCTimeout == 0 {
+		c.RPCTimeout = 2 * c.HeartbeatInterval
+	}
+	if c.MaxEntriesPerAppend == 0 {
+		c.MaxEntriesPerAppend = 64
+	}
+	if c.ApplyBuffer == 0 {
+		c.ApplyBuffer = 128
+	}
+	return c
+}
+
+// randomElectionTimeout draws a timeout in [min, max) (§5.2).
+// Call it on every timer reset, not once at startup: a fixed per-node
+// timeout lets two nodes that collided once keep colliding.
+func (c *Config) randomElectionTimeout() time.Duration {
+	span := int64(c.ElectionTimeoutMax - c.ElectionTimeoutMin)
+	return c.ElectionTimeoutMin + time.Duration(c.Rand.Int64N(span))
+}

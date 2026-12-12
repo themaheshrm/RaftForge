@@ -1,0 +1,85 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - depguard
+    - forbidigo
+    - errorlint
+    - gocritic
+    - misspell
+    - nilerr
+    - unconvert
+    - copyloopvar
+    - contextcheck
+    - bodyclose
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # struct order follows Figure 2, not padding
+        - shadow
+    depguard:
+      rules:
+        # raft/ is pure consensus: no networking, no disk format, no KV.
+        raft-core:
+          files:
+            - "**/raft/*.go"
+          deny:
+            - pkg: net
+              desc: raft/ must not touch the network; use raft.Transport
+            - pkg: os
+              desc: raft/ must not touch the filesystem; use raft.Storage
+            - pkg: google.golang.org/grpc
+              desc: gRPC belongs in transport/grpc
+            - pkg: google.golang.org/protobuf
+              desc: protobuf types belong in transport/grpc
+            - pkg: github.com/themaheshrm/RaftForge/proto
+              desc: raft/ uses its own Go types; transport/grpc converts
+            - pkg: github.com/themaheshrm/RaftForge/transport
+              desc: dependency points the wrong way
+            - pkg: github.com/themaheshrm/RaftForge/storage
+              desc: dependency points the wrong way
+            - pkg: github.com/themaheshrm/RaftForge/kv
+              desc: dependency points the wrong way
+            - pkg: github.com/themaheshrm/RaftForge/server
+              desc: dependency points the wrong way
+            - pkg: math/rand
+              desc: inject randomness through raft.Rand
+    forbidigo:
+      # Determinism (rule 2): inside raft/, time and randomness come only
+      # from Config.Clock / Config.Rand. Exempted files: see exclusions.
+      forbid:
+        - pattern: ^time\.(Now|Since|Until|Sleep|After|AfterFunc|Tick|NewTimer|NewTicker)$
+          msg: use the injected raft.Clock
+        - pattern: ^rand\.
+          msg: use the injected raft.Rand
+      analyze-types: false
+    gocritic:
+      disabled-checks:
+        - ifElseChain
+  exclusions:
+    generated: strict
+    presets:
+      - std-error-handling
+    rules:
+      # forbidigo's determinism rules apply only to raft/ production code.
+      - path-except: ^raft/
+        linters: [forbidigo]
+      - path: ^raft/clock\.go$
+        linters: [forbidigo]
+      - path: _test\.go$
+        linters: [forbidigo, depguard]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/themaheshrm/RaftForge
