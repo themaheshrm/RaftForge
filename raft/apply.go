@@ -30,8 +30,10 @@ const (
 //     loop never blocks on the consumer. A consumer that stops reading
 //     only stalls application of new entries, never elections or
 //     replication.
-//  6. The channel is closed after the node stops, once everything queued
-//     so far has been delivered.
+//  6. The channel is closed when Stop returns. Committed entries the
+//     consumer has not received by then are discarded (the consumer may
+//     not be reading, and Stop must not wait for it); a restarted node
+//     replays them, per rule 3.
 //  7. The consumer owns the Command and Snapshot byte slices.
 //  8. Term is the term of the entry (or LastIncludedTerm for a snapshot).
 //     The KV layer compares it with the term returned by Propose to detect

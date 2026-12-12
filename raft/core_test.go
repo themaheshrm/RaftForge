@@ -31,6 +31,7 @@ func newTestCore(t *testing.T, id NodeID, peers []NodeID, preVote bool, log ...L
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	*cfg = cfg.withDefaults()
 	st, _ := store.Load()
 	return testCore{newCore(cfg, st, simEpoch), store}
 }
@@ -217,11 +218,13 @@ func TestCandidateBecomesLeaderWithMajority(t *testing.T) {
 	}
 	hb := c.outbox()
 	if len(hb) != 4 {
-		t.Fatalf("leader sent %d initial heartbeats, want 4", len(hb))
+		t.Fatalf("leader sent %d initial AppendEntries, want 4", len(hb))
 	}
+	// The initial AppendEntries carries the leader's start-of-term no-op (§8).
 	for _, m := range hb {
-		if m.ae == nil || m.ae.Term != 1 || m.ae.LeaderID != "a" || len(m.ae.Entries) != 0 {
-			t.Fatalf("bad heartbeat %+v", m.ae)
+		if m.ae == nil || m.ae.Term != 1 || m.ae.LeaderID != "a" || m.ae.PrevLogIndex != 0 ||
+			len(m.ae.Entries) != 1 || m.ae.Entries[0].Type != EntryNoop || m.ae.Entries[0].Term != 1 {
+			t.Fatalf("bad initial AppendEntries %+v", m.ae)
 		}
 	}
 	// Fig2/Leaders.1: repeat during idle periods.
