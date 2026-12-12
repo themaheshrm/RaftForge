@@ -1,0 +1,233 @@
+# RaftForge
+
+[![ci](https://github.com/themaheshrm/RaftForge/actions/workflows/ci.yml/badge.svg)](https://github.com/themaheshrm/RaftForge/actions/workflows/ci.yml)
+![Go](https://img.shields.io/badge/go-1.26%2B-00ADD8?logo=go)
+
+**raftkv** — a replicated, fault-tolerant, **linearizable** key-value store in Go,
+built on a from-scratch implementation of the Raft consensus algorithm.
+No `hashicorp/raft`, no `etcd/raft`: every rule of the
+[extended Raft paper](https://raft.github.io/raft.pdf)'s Figure 2 maps to a line
+of code, and the code cites the rule.
+
+> **Status: Phase 0 of 8 complete.** The contracts, wire format, simulated
+> network and CI are in place. Consensus itself (elections, replication) lands
+> in Phases 1–2. See the [roadmap](#roadmap).
+
+---
+
+## Contents
+
+- [Why this project](#why-this-project)
+- [Design principles](#design-principles)
+- [Architecture](#architecture)
+- [Repository layout](#repository-layout)
+- [Getting started](#getting-started)
+- [Testing](#testing)
+- [The contracts](#the-contracts)
+- [Client API](#client-api)
+- [Roadmap](#roadmap)
+- [References](#references)
+
+## Why this project
+
+Raft is famous for being "understandable", yet most real implementations hide
+their correctness arguments inside thousands of lines of code. RaftForge aims to
+be the opposite: small, deterministic and **auditable against the paper**:
+
+- Each Figure 2 / Figure 13 rule appears in a comment next to the code that
+  implements it (`// Fig2/RequestVote.2: ...`).
+- Every phase ends with tests that pass under `go test -race -count=50`.
+- Correctness is checked from the outside too: client histories are verified
+  for linearizability with [Porcupine](https://github.com/anishathalye/porcupine).
+
+## Design principles
+
+| Principle | How it is enforced |
+|---|---|
+| **The consensus core is pure.** `raft/` knows nothing about networks, disks or the KV store. | `depguard` lint rule: `raft/` may not import `net`, `os`, gRPC, protobuf, `math/rand`, or any other package of this repo. |
+| **Deterministic and testable.** Time, randomness and I/O are injected. | `forbidigo` lint rule: `time.Now`, `time.Sleep`, `time.After`, `rand.*` … are banned in `raft/` (except the one `RealClock` adapter). Tests drive a `FakeClock` and seeded RNG. |
+| **One owner of Raft state.** A single event-loop goroutine owns all mutable state; no mutex guards it. | RPCs, replies, timer firings and proposals arrive as events. Outbound RPCs run on their own goroutines and report back, so the loop never blocks on I/O, and stale replies are re-checked against `currentTerm`. |
+| **Persist before you speak.** | `Storage` methods are durable when they return; handlers reply only after persisting (Fig. 2 "Persistent state … updated on stable storage before responding to RPCs"). |
+| **Assume the network lies.** | Transport errors mean *outcome unknown*. The in-memory network drops request and reply legs independently, so a handler can run while its caller sees a failure. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    C[client<br/>leader redirect + retry] -- gRPC KV API --> S
+
+    subgraph Node["raftkv node"]
+        S[server<br/>gRPC wiring] --> KV[kv<br/>state machine +<br/>session dedup]
+        KV -- Propose --> R[raft<br/>event loop]
+        R -- ApplyMsg --> KV
+        R --> ST[(storage<br/>WAL + snapshots)]
+        R <--> T[transport<br/>gRPC / in-memory]
+    end
+
+    T <-- Raft RPCs --> P1[peer]
+    T <-- Raft RPCs --> P2[peer]
+```
+
+A write travels: **client → leader's KV server → `raft.Propose` → replicated to a
+majority → committed → `ApplyMsg` → KV state machine → reply.** Duplicate
+retries are detected with per-client sessions, so every write is applied
+exactly once (§8 of the paper, §6.3 of Ongaro's thesis).
+
+## Repository layout
+
+```
+raft/        consensus core: types, contracts, clocks, config (no I/O)
+transport/   raft.Transport implementations
+  inmem/     simulated network for tests: drop, delay, reorder, partition
+storage/     WAL + snapshot store                              (Phase 3)
+kv/          state machine + client session dedup             (Phase 5)
+server/      gRPC KV API wiring                               (Phase 6)
+client/      Go client with leader redirect + retry           (Phase 6)
+chaos/       fault-injection harness                          (Phase 7)
+bench/       load generator                                   (Phase 7)
+proto/       .proto files + generated Go code
+  raftpb/    Raft RPCs
+  kvpb/      client-facing KV API
+```
+
+## Getting started
+
+### Prerequisites
+
+- **Go 1.26+** (required by gRPC 1.86)
+- **A C compiler** (`gcc`/`clang`) — the race detector needs cgo
+- `make`, `curl`, `unzip`, `git`
+- On **Windows**, work inside **WSL2**:
+  `sudo apt-get install -y build-essential unzip`
+
+`protoc` and `golangci-lint` are not needed up front — `make tools` downloads
+pinned versions into `./bin`.
+
+### Build and test
+
+```sh
+git clone https://github.com/themaheshrm/RaftForge.git
+cd RaftForge
+
+make test     # fast unit tests
+make race     # the phase gate: go test -race -count=50 ./...
+make lint     # golangci-lint (installs a pinned version on first run)
+make ci       # everything CI runs
+```
+
+### All make targets
+
+| Target | What it does |
+|---|---|
+| `make test` | `go test ./...` |
+| `make race` | `go test -race -count=$(RACE_COUNT) ./...` (default 50) |
+| `make lint` | golangci-lint v2 with the determinism / layering rules |
+| `make vet` / `make fmt` | `go vet` / `go fmt` |
+| `make proto` | regenerate Go code from `proto/*/*.proto` |
+| `make proto-check` | fail if committed generated code is stale |
+| `make tools` | download pinned `protoc` and `golangci-lint` into `./bin` |
+| `make ci` | `proto-check lint vet race` |
+
+Useful overrides: `make race PKG=./transport/... RACE_COUNT=200`.
+
+## Testing
+
+All consensus tests run on **`transport/inmem`**, a simulated network that
+can misbehave on command — deterministically when seeded and driven by a
+`FakeClock`:
+
+```go
+clk := raft.NewFakeClock(time.Unix(0, 0))
+net := inmem.New(inmem.Options{Clock: clk, Seed: 42})
+defer net.Close()
+
+net.Register("a", nodeA)            // anything implementing raft.Handler
+tr := net.Endpoint("a")             // the raft.Transport node "a" sends with
+
+net.Partition([]raft.NodeID{"a", "b"}, []raft.NodeID{"c"}) // unlisted nodes are isolated
+net.Cut("a", "b")                   // one-way fault: a→b lost, b→a requests run but replies are lost
+net.Disconnect("c")                 // pull c's cable (Reconnect undoes it)
+net.SetDropRate(0.1)                // per leg: request and reply drop independently
+net.SetDelay(time.Millisecond, 5*time.Millisecond)
+net.SetReorder(0.05, 20*time.Millisecond)
+net.Heal()                          // remove partitions and cuts
+
+stats := net.Stats(inmem.KindAppendEntries) // Sent / Delivered / Replied / Lost
+```
+
+Properties of the simulated network:
+
+- **No shared memory.** Every request and reply is deep-copied, as a real
+  wire would; aliasing bugs cannot hide in tests.
+- **Mid-flight partitions.** Reachability is checked at send *and* delivery.
+- **Realistic loss.** A lost message blocks until the caller's deadline, like a
+  timeout. `Options{FailFast: true}` returns immediately for fast unit tests.
+- **Restarts.** Re-`Register`ing an ID routes new messages to the new handler.
+
+With a `FakeClock`, `clk.WaitForTimers(n)` blocks until `n` timers are pending,
+so a test can wait for "the RPC is sitting in its delay" before calling
+`clk.Advance(d)` — no sleeps, no flakes.
+
+## The contracts
+
+The Phase 0 interfaces live in `raft/` and are documented in place:
+
+| Contract | File | Key guarantees |
+|---|---|---|
+| `Transport` / `Handler` | [`raft/transport.go`](raft/transport.go) | Concurrent-safe; callers always pass a deadline; an error means *outcome unknown*; handlers reply only after persisting. |
+| `Storage` | [`raft/storage.go`](raft/storage.go) | `SaveState`, `AppendLog`, `TruncateLog`, `SaveSnapshot`, `Load`. Durable on return; called only from the event loop; any error is fatal; snapshot is durable before the log prefix is discarded. |
+| `ApplyMsg` | [`raft/apply.go`](raft/apply.go) | Committed entries only; strictly increasing index (gaps for no-ops); new channel per restart replays from the latest snapshot; the event loop never blocks on the consumer. |
+| `Config` | [`raft/config.go`](raft/config.go) | Randomized election timeout range, heartbeat interval, injected `Clock`/`Rand`/`Transport`/`Storage`. `Validate()` reports every problem at once. |
+| `Clock` / `Rand` | [`raft/clock.go`](raft/clock.go) | Go 1.23 timer semantics (no stale fires after `Stop`/`Reset`); `*math/rand/v2.Rand` satisfies `Rand`. |
+
+## Client API
+
+Defined in [`proto/kvpb/kv.proto`](proto/kvpb/kv.proto). All operations are
+linearizable.
+
+| RPC | Semantics |
+|---|---|
+| `RegisterSession` | Returns a `client_id` (the log index of the registration entry). |
+| `Get(key)` | Returns `found` and `value`. |
+| `Put(session, key, value)` | Sets the key. |
+| `Delete(session, key)` | Removes the key; reports whether it existed. |
+| `CompareAndSwap(session, key, expected, new)` | Atomic conditional write. `expect_absent` makes it "create if not exists". Returns the prior state on failure. |
+
+Writes carry a `Session{client_id, seq}`: `seq` increases by one per new
+operation, and a retry reuses the same `seq`, so the server replays the cached
+result instead of applying it twice. Responses carry a status:
+
+| Status | Meaning | Client action |
+|---|---|---|
+| `OK` | Done. | — |
+| `NOT_LEADER` | Not applied. | Retry at `leader_hint`. |
+| `RETRY` | Leadership changed mid-flight; may or may not be applied. | Retry with the **same** `seq` (safe). |
+| `SESSION_EXPIRED` | Session evicted; exactly-once no longer guaranteed. | Register a new session. |
+
+Raft's own RPCs are in [`proto/raftpb/raft.proto`](proto/raftpb/raft.proto);
+`InstallSnapshot` is a client-streamed RPC carrying Figure 13's `offset`/`done`
+chunks.
+
+## Roadmap
+
+| Phase | Scope | Paper | Status |
+|---|---|---|---|
+| 0 | Module layout, contracts, protobuf, in-memory network, CI | — | ✅ done |
+| 1 | Leader election: terms, `RequestVote`, randomized timeouts | §5.2, §5.4.1 | ⏳ next |
+| 2 | Log replication: `AppendEntries`, consistency check, current-term commit rule, fast backtracking | §5.3, §5.4.2, Fig. 8 | |
+| 3 | Write-ahead log persistence; crash/restart tests | Fig. 2 | |
+| 4 | Snapshots and `InstallSnapshot` | §7, Fig. 13 | |
+| 5 | KV state machine, client sessions, linearizable reads (ReadIndex), Porcupine checks | §8 | |
+| 6 | gRPC transport, KV server, Go client with leader redirect | — | |
+| 7 | Chaos harness, Prometheus metrics, load generator, Docker Compose cluster | — | |
+| 8 | *(optional)* Pre-vote, CheckQuorum, single-server membership changes | §6, thesis §4, §9.6 | |
+
+Every phase is gated on `make race` (`-race -count=50`) passing in CI.
+
+## References
+
+- Diego Ongaro and John Ousterhout,
+  [*In Search of an Understandable Consensus Algorithm (Extended Version)*](https://raft.github.io/raft.pdf), 2014 — the ground truth for this repo.
+- Diego Ongaro, [*Consensus: Bridging Theory and Practice*](https://github.com/ongardie/dissertation), PhD thesis, 2014 — client sessions, ReadIndex, membership changes.
+- [raft.github.io](https://raft.github.io/) — visualizations and other implementations.
+- Anish Athalye, [Porcupine](https://github.com/anishathalye/porcupine) — the linearizability checker.
