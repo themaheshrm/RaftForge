@@ -35,8 +35,12 @@ type cluster struct {
 	stores  map[raft.NodeID]*raft.MemoryStorage
 	preVote bool
 
-	mu    sync.Mutex
-	nodes map[raft.NodeID]*raft.Node // nil = stopped
+	mu        sync.Mutex
+	nodes     map[raft.NodeID]*raft.Node      // nil = stopped
+	applied   map[raft.NodeID][]raft.ApplyMsg // per incarnation
+	gen       map[raft.NodeID]int             // incarnation counter
+	committed map[uint64]string               // index -> command, across all nodes
+	appliers  sync.WaitGroup
 }
 
 func newCluster(t *testing.T, n int, preVote bool, seed uint64) *cluster {
@@ -44,6 +48,7 @@ func newCluster(t *testing.T, n int, preVote bool, seed uint64) *cluster {
 	c := &cluster{
 		t: t, net: inmem.New(inmem.Options{Seed: seed}),
 		stores: map[raft.NodeID]*raft.MemoryStorage{}, nodes: map[raft.NodeID]*raft.Node{},
+		applied: map[raft.NodeID][]raft.ApplyMsg{}, committed: map[uint64]string{}, gen: map[raft.NodeID]int{},
 		preVote: preVote,
 	}
 	for i := range n {
@@ -59,8 +64,129 @@ func newCluster(t *testing.T, n int, preVote bool, seed uint64) *cluster {
 			c.stop(id)
 		}
 		c.net.Close()
+		c.appliers.Wait()
 	})
 	return c
+}
+
+// consume drains one node incarnation's ApplyCh and checks the contract:
+// strictly increasing indexes, and the same command at an index on every
+// node (State Machine Safety, observed from outside).
+func (c *cluster) consume(id raft.NodeID, gen int, ch <-chan raft.ApplyMsg) {
+	defer c.appliers.Done()
+	for m := range ch {
+		c.mu.Lock()
+		if c.gen[id] != gen { // a newer incarnation exists; drain and ignore
+			c.mu.Unlock()
+			continue
+		}
+		prev := c.applied[id]
+		if n := len(prev); n > 0 && m.Index <= prev[n-1].Index {
+			c.t.Errorf("%s applied index %d after %d", id, m.Index, prev[n-1].Index)
+		}
+		if got, ok := c.committed[m.Index]; ok && got != string(m.Command) {
+			c.t.Errorf("index %d applied as %q on %s but %q elsewhere", m.Index, m.Command, id, got)
+		}
+		c.committed[m.Index] = string(m.Command)
+		c.applied[id] = append(prev, m)
+		c.mu.Unlock()
+	}
+}
+
+func (c *cluster) appliedCmds(id raft.NodeID) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, 0, len(c.applied[id]))
+	for _, m := range c.applied[id] {
+		out = append(out, string(m.Command))
+	}
+	return out
+}
+
+func (c *cluster) node(id raft.NodeID) *raft.Node {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.nodes[id]
+}
+
+// one submits cmd and waits until `expected` nodes have applied it at the
+// index it was given, retrying across leader changes (cf. 6.5840's one()).
+// It returns the index.
+func (c *cluster) one(cmd string, expected int, within time.Duration) uint64 {
+	c.t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		for _, id := range c.ids {
+			n := c.node(id)
+			if n == nil {
+				continue
+			}
+			idx, _, err := n.Propose(c.t.Context(), []byte(cmd))
+			if err != nil {
+				continue
+			}
+			wait := time.Now().Add(time.Second)
+			for time.Now().Before(wait) {
+				if c.countApplied(idx, cmd) >= expected {
+					return idx
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			break // lost leadership or too slow: find the leader again
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	c.t.Fatalf("command %q not applied on %d nodes within %v", cmd, expected, within)
+	return 0
+}
+
+func (c *cluster) countApplied(idx uint64, cmd string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, id := range c.ids {
+		if c.nodes[id] == nil {
+			continue
+		}
+		for _, m := range c.applied[id] {
+			if m.Index == idx && string(m.Command) == cmd {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// waitConverged waits until every running node has applied the same commands.
+func (c *cluster) waitConverged(within time.Duration) []string {
+	c.t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		var want []string
+		ok, first := true, true
+		for _, id := range c.ids {
+			if c.node(id) == nil {
+				continue
+			}
+			got := c.appliedCmds(id)
+			if first {
+				want, first = got, false
+			} else if !slices.Equal(got, want) {
+				ok = false
+			}
+		}
+		if ok {
+			return want
+		}
+		if time.Now().After(deadline) {
+			for _, id := range c.ids {
+				c.t.Logf("%s applied %v", id, c.appliedCmds(id))
+			}
+			c.t.Fatalf("logs did not converge within %v", within)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func (c *cluster) start(id raft.NodeID, seed uint64) {
@@ -79,7 +205,12 @@ func (c *cluster) start(id raft.NodeID, seed uint64) {
 	}
 	c.mu.Lock()
 	c.nodes[id] = node
+	c.applied[id] = nil // a new incarnation replays from the start
+	c.gen[id]++
+	gen := c.gen[id]
 	c.mu.Unlock()
+	c.appliers.Add(1)
+	go c.consume(id, gen, node.ApplyCh())
 	c.net.Register(id, node)
 }
 

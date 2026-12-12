@@ -43,4 +43,23 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - name: Race tests (phase gate)
-        run: make race RACE_COUNT=50
+        shell: bash
+        run: |
+          set -o pipefail
+          make race RACE_COUNT=50 2>&1 | tee race.log
+      - name: Annotate failures
+        # Job logs need a signed-in user; annotations are public, so failures
+        # can be read without the web UI (e.g. from the REST API).
+        if: failure()
+        shell: bash
+        run: |
+          grep -nE -B2 -A12 -- '--- FAIL|WARNING: DATA RACE|^panic:|test timed out' race.log \
+            | head -c 60000 > failures.txt || true
+          msg=$(sed -e 's/%/%25/g' failures.txt | awk 'BEGIN{ORS="%0A"} {print}')
+          echo "::error title=go test failures::${msg}"
+      - name: Upload race log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: race-log
+          path: race.log

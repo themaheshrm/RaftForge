@@ -51,8 +51,8 @@ func (f fatalError) Unwrap() error { return f.err }
 
 // core is the Raft state machine: pure logic, no goroutines, no I/O except
 // synchronous Storage writes. It is driven by exactly one goroutine (Node's
-// event loop, or the test simulator). Every exported-to-driver method
-// assumes c.now has been set to the current time by the driver.
+// event loop, or the test simulator). Every method assumes c.now has been
+// set to the current time by the driver.
 //
 // Driver contract (this is what makes "persist before respond" hold):
 //   - Persistent state is written to Storage synchronously inside handlers.
@@ -67,11 +67,19 @@ type core struct {
 	// Fig2 "Persistent state on all servers" (mirrored in Storage).
 	currentTerm uint64
 	votedFor    NodeID
-	log         []LogEntry // Phase 1: loaded from Storage, never appended
-	snapIndex   uint64     // LastIncludedIndex of the loaded snapshot
-	snapTerm    uint64
+	// log holds the entries after the snapshot: log[k].Index == snapIndex+1+k.
+	log       []LogEntry
+	snapIndex uint64 // LastIncludedIndex of the snapshot (0 if none)
+	snapTerm  uint64
 
-	// Volatile state.
+	// Fig2 "Volatile state on all servers".
+	commitIndex uint64 // highest log entry known to be committed
+	lastApplied uint64 // highest log entry handed to the apply queue
+
+	// Fig2 "Volatile state on leaders" (reinitialized after election).
+	nextIndex  map[NodeID]uint64 // next log entry to send to each server
+	matchIndex map[NodeID]uint64 // highest log entry known to be replicated on each server
+
 	role   Role
 	leader NodeID          // current leader as far as we know (None if unknown)
 	votes  map[NodeID]bool // (pre-)candidate: servers that granted us a (pre-)vote
@@ -81,7 +89,8 @@ type core struct {
 	heartbeatDeadline time.Time // leaders
 	lastLeaderContact time.Time // when we last accepted AppendEntries from the leader
 
-	out []message
+	out     []message
+	applies []ApplyMsg
 }
 
 func newCore(cfg *Config, st PersistentState, now time.Time) *core {
@@ -104,6 +113,8 @@ func newCore(cfg *Config, st PersistentState, now time.Time) *core {
 	}
 	if st.Snapshot != nil {
 		c.snapIndex, c.snapTerm = st.Snapshot.LastIncludedIndex, st.Snapshot.LastIncludedTerm
+		// Everything in the snapshot is committed and applied by definition.
+		c.commitIndex, c.lastApplied = c.snapIndex, c.snapIndex
 	}
 	c.resetElectionTimer()
 	return c
@@ -124,7 +135,7 @@ func (c *core) tick() {
 	if c.role == Leader {
 		if !c.now.Before(c.heartbeatDeadline) {
 			// Fig2/Leaders.1: "repeat during idle periods to prevent election timeouts (§5.2)"
-			c.broadcastHeartbeat()
+			c.broadcastAppend()
 		}
 		return
 	}
@@ -156,7 +167,7 @@ func (c *core) maybeStepDown(term uint64) bool {
 	}
 	c.currentTerm = term
 	c.votedFor = None // a new term has no vote yet
-	c.persist()
+	c.persistState()
 	c.becomeFollower(None)
 	return true
 }
@@ -166,6 +177,7 @@ func (c *core) becomeFollower(leader NodeID) {
 	c.role = Follower
 	c.leader = leader
 	c.votes = nil
+	c.nextIndex, c.matchIndex = nil, nil
 	if wasLeader {
 		// Leaders run no election timer; arm one now. For (pre-)candidates
 		// the running timer is kept: Fig2/Followers.2 resets it only on
@@ -206,7 +218,7 @@ func (c *core) startElection() {
 	c.leader = None
 	c.currentTerm++
 	c.votedFor = c.id
-	c.persist() // durable BEFORE any RequestVote leaves (driver contract)
+	c.persistState() // durable BEFORE any RequestVote leaves (driver contract)
 	c.votes = map[NodeID]bool{c.id: true}
 	c.resetElectionTimer()
 	if c.hasQuorum() { // single-node cluster
@@ -231,24 +243,41 @@ func (c *core) becomeLeader() {
 	c.role = Leader
 	c.leader = c.id
 	c.votes = nil
-	c.broadcastHeartbeat()
+	// Fig2/State on leaders: nextIndex "initialized to leader last log
+	// index + 1", matchIndex "initialized to 0".
+	c.nextIndex = make(map[NodeID]uint64, len(c.peers))
+	c.matchIndex = make(map[NodeID]uint64, len(c.peers))
+	for _, p := range c.peers {
+		c.nextIndex[p] = c.lastIndex() + 1
+		c.matchIndex[p] = 0
+	}
+	// §8: "each leader commit a blank no-op entry into the log at the start
+	// of its term". Entries from earlier terms can only be committed
+	// indirectly, by committing a current-term entry after them (§5.4.2);
+	// the no-op makes that happen now rather than at the next client write.
+	// The initial AppendEntries then carries the no-op instead of being empty.
+	c.appendLocal(LogEntry{Index: c.lastIndex() + 1, Term: c.currentTerm, Type: EntryNoop})
+	c.broadcastAppend()
+	c.advanceCommitIndex() // single-node cluster commits immediately
 }
 
-func (c *core) broadcastHeartbeat() {
-	// Phase 1 has no replication: nextIndex[] is implicitly lastIndex+1 for
-	// every peer (Fig2/State on leaders: "initialized to leader last log
-	// index + 1"), so PrevLog* is our last entry. Phase 2 replaces this
-	// with per-peer nextIndex/matchIndex.
-	lastIndex, lastTerm := c.lastLog()
-	for _, p := range c.peers {
-		c.send(message{to: p, ae: &AppendEntriesArgs{
-			Term:         c.currentTerm,
-			LeaderID:     c.id,
-			PrevLogIndex: lastIndex,
-			PrevLogTerm:  lastTerm,
-		}})
+// ---- client proposals -------------------------------------------------------
+
+// propose appends a client command to the leader's log (Fig2/Leaders.2:
+// "If command received from client: append entry to local log, respond
+// after entry applied to state machine"). The response half is the KV
+// layer's job: it waits for an ApplyMsg at (index, term).
+func (c *core) propose(data []byte) (index, term uint64, ok bool) {
+	if c.role != Leader {
+		return 0, 0, false
 	}
-	c.heartbeatDeadline = c.now.Add(c.cfg.HeartbeatInterval)
+	e := LogEntry{Index: c.lastIndex() + 1, Term: c.currentTerm, Type: EntryNormal, Data: cloneBytes(data)}
+	c.appendLocal(e)
+	for _, p := range c.peers {
+		c.sendAppend(p)
+	}
+	c.advanceCommitIndex() // single-node cluster
+	return e.Index, e.Term, true
 }
 
 // ---- RequestVote ----------------------------------------------------------
@@ -272,7 +301,7 @@ func (c *core) handleRequestVote(args *RequestVoteArgs) *RequestVoteReply {
 		c.isUpToDate(args.LastLogIndex, args.LastLogTerm) {
 		if c.votedFor == None {
 			c.votedFor = args.CandidateID
-			c.persist() // durable before the reply is returned
+			c.persistState() // durable before the reply is returned
 		}
 		// Fig2/Followers.2: granting a vote resets the election timer.
 		c.resetElectionTimer()
@@ -348,7 +377,7 @@ func (c *core) isUpToDate(lastIndex, lastTerm uint64) bool {
 	return lastIndex >= myIndex
 }
 
-// ---- AppendEntries --------------------------------------------------------
+// ---- AppendEntries: follower side ----------------------------------------------
 
 func (c *core) handleAppendEntries(args *AppendEntriesArgs) *AppendEntriesReply {
 	c.maybeStepDown(args.Term) // Fig2/AllServers.2
@@ -377,20 +406,196 @@ func (c *core) handleAppendEntries(args *AppendEntriesArgs) *AppendEntriesReply 
 	// election timer.
 	c.resetElectionTimer()
 
-	// Fig2/AppendEntries.2–5 (consistency check, conflict truncation,
-	// append, commitIndex) arrive in Phase 2. Until then only heartbeats
-	// for an identical log are accepted.
-	lastIndex, lastTerm := c.lastLog()
-	if len(args.Entries) > 0 || args.PrevLogIndex != lastIndex || args.PrevLogTerm != lastTerm {
-		return &AppendEntriesReply{Term: c.currentTerm, ConflictIndex: lastIndex + 1}
+	prev := args.PrevLogIndex
+	entries := args.Entries
+	// Entries covered by our snapshot are committed, hence identical to the
+	// leader's (Log Matching); treat that prefix as already matched.
+	if prev < c.snapIndex {
+		skip := c.snapIndex - prev
+		if uint64(len(entries)) <= skip {
+			return &AppendEntriesReply{Term: c.currentTerm, Success: true}
+		}
+		entries = entries[skip:]
+		prev = c.snapIndex
+	}
+
+	// Fig2/AppendEntries.2: "Reply false if log doesn't contain an entry at
+	// prevLogIndex whose term matches prevLogTerm (§5.3)". The Conflict*
+	// fields let the leader skip a whole term per round trip (end of §5.3).
+	last := c.lastIndex()
+	if prev > last {
+		// Our log is too short.
+		return &AppendEntriesReply{Term: c.currentTerm, ConflictIndex: last + 1}
+	}
+	// prev == snapIndex always matches: snapshotted entries are committed.
+	if prev > c.snapIndex {
+		if t := c.termAt(prev); t != args.PrevLogTerm {
+			// Report our conflicting term and its first index.
+			first := prev
+			for first-1 > c.snapIndex && c.termAt(first-1) == t {
+				first--
+			}
+			return &AppendEntriesReply{Term: c.currentTerm, ConflictTerm: t, ConflictIndex: first}
+		}
+	}
+
+	// Fig2/AppendEntries.3: "If an existing entry conflicts with a new one
+	// (same index but different terms), delete the existing entry and all
+	// that follow it (§5.3)".
+	// Fig2/AppendEntries.4: "Append any new entries not already in the log".
+	// Only a real conflict truncates: a delayed AppendEntries carrying a
+	// prefix of what we already have must not cut off later entries.
+	for i, e := range entries {
+		if e.Index > c.lastIndex() {
+			c.appendLocal(entries[i:]...)
+			break
+		}
+		if c.termAt(e.Index) != e.Term {
+			c.truncateFrom(e.Index)
+			c.appendLocal(entries[i:]...)
+			break
+		}
+	}
+
+	// Fig2/AppendEntries.5: "If leaderCommit > commitIndex, set commitIndex =
+	// min(leaderCommit, index of last new entry)". "Last new entry" is the
+	// last one THIS RPC vouched for, not our last index: entries after it
+	// may be stale leftovers from an old term.
+	lastNew := args.PrevLogIndex + uint64(len(args.Entries))
+	if args.LeaderCommit > c.commitIndex {
+		c.setCommitIndex(min(args.LeaderCommit, lastNew))
 	}
 	return &AppendEntriesReply{Term: c.currentTerm, Success: true}
 }
 
-func (c *core) handleAppendEntriesReply(_ NodeID, _ *AppendEntriesArgs, reply *AppendEntriesReply) {
-	// Fig2/AllServers.2: a follower with a higher term deposes us.
-	// (Phase 2 adds nextIndex/matchIndex bookkeeping here.)
-	c.maybeStepDown(reply.Term)
+// ---- AppendEntries: leader side ---------------------------------------------------
+
+// broadcastAppend sends AppendEntries to every peer: entries from its
+// nextIndex if it is behind, an empty heartbeat otherwise.
+func (c *core) broadcastAppend() {
+	for _, p := range c.peers {
+		c.sendAppend(p)
+	}
+	c.heartbeatDeadline = c.now.Add(c.cfg.HeartbeatInterval)
+}
+
+// sendAppend implements Fig2/Leaders.3: "If last log index ≥ nextIndex for
+// a follower: send AppendEntries RPC with log entries starting at nextIndex".
+func (c *core) sendAppend(to NodeID) {
+	next := c.nextIndex[to]
+	prev := next - 1
+	if prev < c.snapIndex {
+		// The entries this follower needs were compacted: it needs
+		// InstallSnapshot (Phase 4). Unreachable until snapshots exist.
+		panic(fmt.Sprintf("raft: %s needs entries before snapshot index %d (InstallSnapshot not implemented)", to, c.snapIndex))
+	}
+	end := min(c.lastIndex(), prev+uint64(c.cfg.MaxEntriesPerAppend))
+	c.send(message{to: to, ae: &AppendEntriesArgs{
+		Term:         c.currentTerm,
+		LeaderID:     c.id,
+		PrevLogIndex: prev,
+		PrevLogTerm:  c.termAt(prev),
+		// Cloned: c.log's backing array is reused after truncation, and the
+		// message is read by a sender goroutine after this call returns.
+		Entries:      CloneEntries(c.slice(next, end)),
+		LeaderCommit: c.commitIndex,
+	}})
+}
+
+func (c *core) handleAppendEntriesReply(from NodeID, args *AppendEntriesArgs, reply *AppendEntriesReply) {
+	if c.maybeStepDown(reply.Term) { // Fig2/AllServers.2
+		return
+	}
+	if c.role != Leader || args.Term != c.currentTerm {
+		return // reply to a previous term's leadership
+	}
+
+	if reply.Success {
+		// Fig2/Leaders.3: "If successful: update nextIndex and matchIndex for
+		// follower (§5.3)". max(): replies can arrive out of order, and a
+		// stale success must never move matchIndex backwards.
+		match := args.PrevLogIndex + uint64(len(args.Entries))
+		c.matchIndex[from] = max(c.matchIndex[from], match)
+		c.nextIndex[from] = max(c.nextIndex[from], match+1)
+		c.advanceCommitIndex()
+		if c.nextIndex[from] <= c.lastIndex() {
+			c.sendAppend(from) // more to send: don't wait for the heartbeat
+		}
+		return
+	}
+
+	// Fig2/Leaders.3: "If AppendEntries fails because of log inconsistency:
+	// decrement nextIndex and retry (§5.3)". Ignore failures that answer an
+	// older probe than the one nextIndex reflects now.
+	if args.PrevLogIndex+1 != c.nextIndex[from] {
+		return
+	}
+	// Fast backtracking (§5.3, last paragraphs): skip the whole conflicting
+	// term. If we have entries of ConflictTerm, resume after our last one;
+	// otherwise resume at the follower's first entry of that term.
+	next := reply.ConflictIndex
+	if reply.ConflictTerm != 0 {
+		if idx, ok := c.lastIndexOfTerm(reply.ConflictTerm); ok {
+			next = idx + 1
+		}
+	}
+	// Always make progress (strictly below the failed probe) and never go
+	// below what the follower is known to hold.
+	next = min(next, args.PrevLogIndex)
+	next = max(next, c.matchIndex[from]+1, 1)
+	c.nextIndex[from] = next
+	c.sendAppend(from)
+}
+
+// advanceCommitIndex implements Fig2/Leaders.4: "If there exists an N such
+// that N > commitIndex, a majority of matchIndex[i] ≥ N, and log[N].term ==
+// currentTerm: set commitIndex = N (§5.3, §5.4)".
+//
+// The `log[N].term == currentTerm` condition is the Figure 8 rule: a leader
+// never commits an entry from an earlier term by counting replicas, because
+// a server with a newer-term entry at that index could still be elected
+// and overwrite it. Earlier-term entries are committed indirectly, by Log
+// Matching, once a current-term entry after them is.
+func (c *core) advanceCommitIndex() {
+	for n := c.lastIndex(); n > c.commitIndex; n-- {
+		if c.termAt(n) != c.currentTerm {
+			return // terms only decrease going back; nothing older qualifies
+		}
+		replicas := 1 // ourselves
+		for _, p := range c.peers {
+			if c.matchIndex[p] >= n {
+				replicas++
+			}
+		}
+		if replicas > (len(c.peers)+1)/2 {
+			c.setCommitIndex(n)
+			return
+		}
+	}
+}
+
+// setCommitIndex raises commitIndex (it never decreases) and queues newly
+// committed entries for the state machine. Fig2/AllServers.1: "If
+// commitIndex > lastApplied: increment lastApplied, apply log[lastApplied]
+// to state machine (§5.3)".
+func (c *core) setCommitIndex(n uint64) {
+	if n <= c.commitIndex {
+		return
+	}
+	if n > c.lastIndex() {
+		panic(fmt.Sprintf("raft: %s commitIndex %d beyond last index %d", c.id, n, c.lastIndex()))
+	}
+	c.commitIndex = n
+	for c.lastApplied < c.commitIndex {
+		c.lastApplied++
+		e := c.entry(c.lastApplied)
+		if e.Type != EntryNormal {
+			continue // no-ops are not delivered (ApplyMsg contract rule 2)
+		}
+		c.applies = append(c.applies, ApplyMsg{
+			Kind: ApplyCommand, Index: e.Index, Term: e.Term, Command: cloneBytes(e.Data),
+		})
+	}
 }
 
 // ---- InstallSnapshot (term rules only until Phase 4) ------------------------
@@ -402,7 +607,77 @@ func (c *core) handleInstallSnapshot(args *InstallSnapshotArgs) *InstallSnapshot
 	return &InstallSnapshotReply{Term: c.currentTerm}
 }
 
-// ---- helpers -------------------------------------------------------------
+// ---- log helpers ------------------------------------------------------------
+
+func (c *core) lastIndex() uint64 { return c.snapIndex + uint64(len(c.log)) }
+
+func (c *core) lastLog() (index, term uint64) {
+	i := c.lastIndex()
+	return i, c.termAt(i)
+}
+
+// termAt returns the term of entry i, which must be in [snapIndex, lastIndex].
+func (c *core) termAt(i uint64) uint64 {
+	if i == c.snapIndex {
+		return c.snapTerm
+	}
+	return c.entry(i).Term
+}
+
+// entry returns entry i, which must be in (snapIndex, lastIndex].
+func (c *core) entry(i uint64) LogEntry {
+	if i <= c.snapIndex || i > c.lastIndex() {
+		panic(fmt.Sprintf("raft: %s: entry %d outside (%d, %d]", c.id, i, c.snapIndex, c.lastIndex()))
+	}
+	return c.log[i-c.snapIndex-1]
+}
+
+// slice returns entries [from, to] (inclusive), sharing c.log's memory.
+func (c *core) slice(from, to uint64) []LogEntry {
+	if from > to {
+		return nil
+	}
+	return c.log[from-c.snapIndex-1 : to-c.snapIndex]
+}
+
+func (c *core) lastIndexOfTerm(term uint64) (uint64, bool) {
+	for i := c.lastIndex(); i > c.snapIndex; i-- {
+		switch t := c.termAt(i); {
+		case t == term:
+			return i, true
+		case t < term:
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+// appendLocal appends entries to the log, durably first.
+func (c *core) appendLocal(entries ...LogEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	if err := c.store.AppendLog(entries); err != nil {
+		panic(fatalError{err})
+	}
+	c.log = append(c.log, entries...)
+}
+
+// truncateFrom deletes entries with Index >= from, durably first.
+func (c *core) truncateFrom(from uint64) {
+	if from <= c.commitIndex {
+		// Leader Completeness (§5.4) guarantees a leader's log contains every
+		// committed entry, so a conflict can never reach one. If it does,
+		// safety is already lost: stop rather than un-commit.
+		panic(fmt.Sprintf("raft: %s asked to truncate committed entry %d (commitIndex %d)", c.id, from, c.commitIndex))
+	}
+	if err := c.store.TruncateLog(from); err != nil {
+		panic(fatalError{err})
+	}
+	c.log = c.log[:from-c.snapIndex-1]
+}
+
+// ---- misc ---------------------------------------------------------------
 
 func (c *core) send(m message) { c.out = append(c.out, m) }
 
@@ -413,18 +688,18 @@ func (c *core) takeOutbox() []message {
 	return out
 }
 
-func (c *core) hasQuorum() bool { return len(c.votes) > (len(c.peers)+1)/2 }
-
-func (c *core) lastLog() (index, term uint64) {
-	if n := len(c.log); n > 0 {
-		return c.log[n-1].Index, c.log[n-1].Term
-	}
-	return c.snapIndex, c.snapTerm
+// takeApplies returns and clears the committed entries awaiting delivery.
+func (c *core) takeApplies() []ApplyMsg {
+	a := c.applies
+	c.applies = nil
+	return a
 }
 
-// persist writes currentTerm and votedFor. Fig2: "Updated on stable storage
-// before responding to RPCs".
-func (c *core) persist() {
+func (c *core) hasQuorum() bool { return len(c.votes) > (len(c.peers)+1)/2 }
+
+// persistState writes currentTerm and votedFor. Fig2: "Updated on stable
+// storage before responding to RPCs".
+func (c *core) persistState() {
 	if err := c.store.SaveState(c.currentTerm, c.votedFor); err != nil {
 		panic(fatalError{err})
 	}
@@ -432,13 +707,19 @@ func (c *core) persist() {
 
 // Status is a point-in-time view of a node, for tests and observability.
 type Status struct {
-	ID       NodeID
-	Role     Role
-	Term     uint64
-	Leader   NodeID
-	VotedFor NodeID
+	ID          NodeID
+	Role        Role
+	Term        uint64
+	Leader      NodeID
+	VotedFor    NodeID
+	LastIndex   uint64
+	CommitIndex uint64
+	LastApplied uint64
 }
 
 func (c *core) status() Status {
-	return Status{ID: c.id, Role: c.role, Term: c.currentTerm, Leader: c.leader, VotedFor: c.votedFor}
+	return Status{
+		ID: c.id, Role: c.role, Term: c.currentTerm, Leader: c.leader, VotedFor: c.votedFor,
+		LastIndex: c.lastIndex(), CommitIndex: c.commitIndex, LastApplied: c.lastApplied,
+	}
 }
