@@ -9,9 +9,10 @@ No `hashicorp/raft`, no `etcd/raft`: every rule of the
 [extended Raft paper](https://raft.github.io/raft.pdf)'s Figure 2 maps to a line
 of code, and the code cites the rule.
 
-> **Status: Phase 0 of 8 complete.** The contracts, wire format, simulated
-> network and CI are in place. Consensus itself (elections, replication) lands
-> in Phases 1–2. See the [roadmap](#roadmap).
+> **Status: Phase 1 of 8 complete — leader election (with optional PreVote).**
+> Nodes elect exactly one leader per term, survive leader crashes and
+> partitions, and keep it with heartbeats. Log replication lands in Phase 2.
+> See the [roadmap](#roadmap).
 
 ---
 
@@ -76,7 +77,7 @@ exactly once (§8 of the paper, §6.3 of Ongaro's thesis).
 ## Repository layout
 
 ```
-raft/        consensus core: types, contracts, clocks, config (no I/O)
+raft/        consensus core: pure state machine (core), event loop (Node), contracts
 transport/   raft.Transport implementations
   inmem/     simulated network for tests: drop, delay, reorder, partition
 storage/     WAL + snapshot store                              (Phase 3)
@@ -132,7 +133,20 @@ Useful overrides: `make race PKG=./transport/... RACE_COUNT=200`.
 
 ## Testing
 
-All consensus tests run on **`transport/inmem`**, a simulated network that
+Raft is tested at two levels:
+
+1. **Deterministic simulator** (`raft/sim_test.go`). The consensus logic is a
+   pure `core` struct with no goroutines; the simulator drives several cores
+   through virtual time with seeded delays, drops, partitions and crashes.
+   Each seed replays exactly, and Election Safety, term monotonicity and
+   "persisted state equals memory" are checked after **every event**. A
+   failure names a seed that fails every time.
+2. **Integration tests** (`raft/node_test.go`). Real `Node` goroutines, the
+   real clock, and the in-memory network below.
+
+### The in-memory network
+
+Integration tests run on **`transport/inmem`**, a simulated network that
 can misbehave on command — deterministically when seeded and driven by a
 `FakeClock`:
 
@@ -213,14 +227,14 @@ chunks.
 | Phase | Scope | Paper | Status |
 |---|---|---|---|
 | 0 | Module layout, contracts, protobuf, in-memory network, CI | — | ✅ done |
-| 1 | Leader election: terms, `RequestVote`, randomized timeouts | §5.2, §5.4.1 | ⏳ next |
-| 2 | Log replication: `AppendEntries`, consistency check, current-term commit rule, fast backtracking | §5.3, §5.4.2, Fig. 8 | |
+| 1 | Leader election: terms, `RequestVote`, randomized timeouts, heartbeats, PreVote | §5.2, §5.4.1, thesis §9.6 | ✅ done |
+| 2 | Log replication: `AppendEntries`, consistency check, current-term commit rule, fast backtracking | §5.3, §5.4.2, Fig. 8 | ⏳ next |
 | 3 | Write-ahead log persistence; crash/restart tests | Fig. 2 | |
 | 4 | Snapshots and `InstallSnapshot` | §7, Fig. 13 | |
 | 5 | KV state machine, client sessions, linearizable reads (ReadIndex), Porcupine checks | §8 | |
 | 6 | gRPC transport, KV server, Go client with leader redirect | — | |
 | 7 | Chaos harness, Prometheus metrics, load generator, Docker Compose cluster | — | |
-| 8 | *(optional)* Pre-vote, CheckQuorum, single-server membership changes | §6, thesis §4, §9.6 | |
+| 8 | *(optional)* CheckQuorum, single-server membership changes | §6, thesis §4 | |
 
 Every phase is gated on `make race` (`-race -count=50`) passing in CI.
 

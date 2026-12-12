@@ -1,0 +1,444 @@
+package raft
+
+import (
+	"fmt"
+	"time"
+)
+
+// Role is a server's state in Figure 2 (plus PreCandidate from thesis §9.6).
+type Role uint8
+
+// Roles.
+const (
+	Follower Role = iota
+	// PreCandidate is running a pre-vote round (thesis §9.6). It has NOT
+	// incremented its term; only Config.PreVote nodes enter this role.
+	PreCandidate
+	Candidate
+	Leader
+)
+
+func (r Role) String() string {
+	switch r {
+	case Follower:
+		return "Follower"
+	case PreCandidate:
+		return "PreCandidate"
+	case Candidate:
+		return "Candidate"
+	case Leader:
+		return "Leader"
+	default:
+		return fmt.Sprintf("Role(%d)", uint8(r))
+	}
+}
+
+// message is an outbound RPC request produced by the core. Exactly one
+// payload field is set.
+type message struct {
+	to NodeID
+	rv *RequestVoteArgs
+	ae *AppendEntriesArgs
+}
+
+// fatalError wraps a Storage failure. The core panics with it so that no
+// reply or message based on unpersisted state can leave the node; the
+// Node's event loop recovers it and stops (crash-stop, which Raft tolerates).
+type fatalError struct{ err error }
+
+func (f fatalError) Error() string { return "raft: fatal storage error: " + f.err.Error() }
+func (f fatalError) Unwrap() error { return f.err }
+
+// core is the Raft state machine: pure logic, no goroutines, no I/O except
+// synchronous Storage writes. It is driven by exactly one goroutine (Node's
+// event loop, or the test simulator). Every exported-to-driver method
+// assumes c.now has been set to the current time by the driver.
+//
+// Driver contract (this is what makes "persist before respond" hold):
+//   - Persistent state is written to Storage synchronously inside handlers.
+//   - The driver sends c.out and returns RPC replies only AFTER the handler
+//     returns, so nothing leaves the node before it is durable.
+type core struct {
+	id    NodeID
+	peers []NodeID // all other members (excludes id)
+	cfg   *Config
+	store Storage
+
+	// Fig2 "Persistent state on all servers" (mirrored in Storage).
+	currentTerm uint64
+	votedFor    NodeID
+	log         []LogEntry // Phase 1: loaded from Storage, never appended
+	snapIndex   uint64     // LastIncludedIndex of the loaded snapshot
+	snapTerm    uint64
+
+	// Volatile state.
+	role   Role
+	leader NodeID          // current leader as far as we know (None if unknown)
+	votes  map[NodeID]bool // (pre-)candidate: servers that granted us a (pre-)vote
+
+	now               time.Time
+	electionDeadline  time.Time // followers / (pre-)candidates
+	heartbeatDeadline time.Time // leaders
+	lastLeaderContact time.Time // when we last accepted AppendEntries from the leader
+
+	out []message
+}
+
+func newCore(cfg *Config, st PersistentState, now time.Time) *core {
+	peers := make([]NodeID, 0, len(cfg.Peers)-1)
+	for _, p := range cfg.Peers {
+		if p != cfg.ID {
+			peers = append(peers, p)
+		}
+	}
+	c := &core{
+		id:          cfg.ID,
+		peers:       peers,
+		cfg:         cfg,
+		store:       cfg.Storage,
+		currentTerm: st.HardState.CurrentTerm,
+		votedFor:    st.HardState.VotedFor,
+		log:         st.Entries,
+		role:        Follower, // Fig2/Followers: servers start as followers (§5.2)
+		now:         now,
+	}
+	if st.Snapshot != nil {
+		c.snapIndex, c.snapTerm = st.Snapshot.LastIncludedIndex, st.Snapshot.LastIncludedTerm
+	}
+	c.resetElectionTimer()
+	return c
+}
+
+// ---- time ----------------------------------------------------------------
+
+// nextDeadline is when the driver must call tick next.
+func (c *core) nextDeadline() time.Time {
+	if c.role == Leader {
+		return c.heartbeatDeadline
+	}
+	return c.electionDeadline
+}
+
+// tick fires whichever timer is due.
+func (c *core) tick() {
+	if c.role == Leader {
+		if !c.now.Before(c.heartbeatDeadline) {
+			// Fig2/Leaders.1: "repeat during idle periods to prevent election timeouts (§5.2)"
+			c.broadcastHeartbeat()
+		}
+		return
+	}
+	if !c.now.Before(c.electionDeadline) {
+		// Fig2/Followers.2: "If election timeout elapses without receiving
+		// AppendEntries RPC from current leader or granting vote to
+		// candidate: convert to candidate."
+		// Fig2/Candidates.4: "If election timeout elapses: start new election."
+		if c.cfg.PreVote {
+			c.startPreVote()
+		} else {
+			c.startElection()
+		}
+	}
+}
+
+func (c *core) resetElectionTimer() {
+	c.electionDeadline = c.now.Add(c.cfg.randomElectionTimeout())
+}
+
+// ---- state transitions ----------------------------------------------------
+
+// maybeStepDown applies Fig2/AllServers.2: "If RPC request or response
+// contains term T > currentTerm: set currentTerm = T, convert to follower
+// (§5.1)". It reports whether the term changed.
+func (c *core) maybeStepDown(term uint64) bool {
+	if term <= c.currentTerm {
+		return false
+	}
+	c.currentTerm = term
+	c.votedFor = None // a new term has no vote yet
+	c.persist()
+	c.becomeFollower(None)
+	return true
+}
+
+func (c *core) becomeFollower(leader NodeID) {
+	wasLeader := c.role == Leader
+	c.role = Follower
+	c.leader = leader
+	c.votes = nil
+	if wasLeader {
+		// Leaders run no election timer; arm one now. For (pre-)candidates
+		// the running timer is kept: Fig2/Followers.2 resets it only on
+		// AppendEntries from the leader or on granting a vote.
+		c.resetElectionTimer()
+	}
+}
+
+// startPreVote begins a pre-vote round (thesis §9.6). Unlike startElection
+// it changes no persistent state: currentTerm stays put, so a node that
+// cannot reach a majority never inflates its term.
+func (c *core) startPreVote() {
+	c.role = PreCandidate
+	c.leader = None
+	c.votes = map[NodeID]bool{c.id: true}
+	c.resetElectionTimer()
+	if c.hasQuorum() { // single-node cluster
+		c.startElection()
+		return
+	}
+	lastIndex, lastTerm := c.lastLog()
+	for _, p := range c.peers {
+		c.send(message{to: p, rv: &RequestVoteArgs{
+			Term:         c.currentTerm + 1, // the term we WOULD campaign in
+			CandidateID:  c.id,
+			LastLogIndex: lastIndex,
+			LastLogTerm:  lastTerm,
+			PreVote:      true,
+		}})
+	}
+}
+
+// startElection implements Fig2/Candidates.1: "On conversion to candidate,
+// start election: increment currentTerm, vote for self, reset election
+// timer, send RequestVote RPCs to all other servers."
+func (c *core) startElection() {
+	c.role = Candidate
+	c.leader = None
+	c.currentTerm++
+	c.votedFor = c.id
+	c.persist() // durable BEFORE any RequestVote leaves (driver contract)
+	c.votes = map[NodeID]bool{c.id: true}
+	c.resetElectionTimer()
+	if c.hasQuorum() { // single-node cluster
+		c.becomeLeader()
+		return
+	}
+	lastIndex, lastTerm := c.lastLog()
+	for _, p := range c.peers {
+		c.send(message{to: p, rv: &RequestVoteArgs{
+			Term:         c.currentTerm,
+			CandidateID:  c.id,
+			LastLogIndex: lastIndex,
+			LastLogTerm:  lastTerm,
+		}})
+	}
+}
+
+// becomeLeader implements Fig2/Candidates.2 ("If votes received from
+// majority of servers: become leader") and Fig2/Leaders.1 ("Upon election:
+// send initial empty AppendEntries RPCs (heartbeat) to each server").
+func (c *core) becomeLeader() {
+	c.role = Leader
+	c.leader = c.id
+	c.votes = nil
+	c.broadcastHeartbeat()
+}
+
+func (c *core) broadcastHeartbeat() {
+	// Phase 1 has no replication: nextIndex[] is implicitly lastIndex+1 for
+	// every peer (Fig2/State on leaders: "initialized to leader last log
+	// index + 1"), so PrevLog* is our last entry. Phase 2 replaces this
+	// with per-peer nextIndex/matchIndex.
+	lastIndex, lastTerm := c.lastLog()
+	for _, p := range c.peers {
+		c.send(message{to: p, ae: &AppendEntriesArgs{
+			Term:         c.currentTerm,
+			LeaderID:     c.id,
+			PrevLogIndex: lastIndex,
+			PrevLogTerm:  lastTerm,
+		}})
+	}
+	c.heartbeatDeadline = c.now.Add(c.cfg.HeartbeatInterval)
+}
+
+// ---- RequestVote ----------------------------------------------------------
+
+func (c *core) handleRequestVote(args *RequestVoteArgs) *RequestVoteReply {
+	if args.PreVote {
+		return c.handlePreVote(args)
+	}
+	c.maybeStepDown(args.Term) // Fig2/AllServers.2
+
+	// Fig2/RequestVote.1: "Reply false if term < currentTerm (§5.1)"
+	if args.Term < c.currentTerm {
+		return &RequestVoteReply{Term: c.currentTerm}
+	}
+
+	// Fig2/RequestVote.2: "If votedFor is null or candidateId, and
+	// candidate's log is at least as up-to-date as receiver's log, grant
+	// vote (§5.2, §5.4)". At most one vote per term: votedFor is set and
+	// persisted once, and only cleared by a term change.
+	if (c.votedFor == None || c.votedFor == args.CandidateID) &&
+		c.isUpToDate(args.LastLogIndex, args.LastLogTerm) {
+		if c.votedFor == None {
+			c.votedFor = args.CandidateID
+			c.persist() // durable before the reply is returned
+		}
+		// Fig2/Followers.2: granting a vote resets the election timer.
+		c.resetElectionTimer()
+		return &RequestVoteReply{Term: c.currentTerm, VoteGranted: true}
+	}
+	return &RequestVoteReply{Term: c.currentTerm}
+}
+
+// handlePreVote answers "would you vote for me if I started an election at
+// args.Term?" (thesis §9.6). It is the one RPC that is EXEMPT from
+// Fig2/AllServers.2: a pre-vote request carries a future term but must not
+// change currentTerm, votedFor, or the election timer, or the pre-vote
+// would cause the very disruption it exists to prevent.
+func (c *core) handlePreVote(args *RequestVoteArgs) *RequestVoteReply {
+	grant := args.Term > c.currentTerm &&
+		c.isUpToDate(args.LastLogIndex, args.LastLogTerm) &&
+		!c.leaderIsAlive()
+	return &RequestVoteReply{Term: c.currentTerm, VoteGranted: grant}
+}
+
+// leaderIsAlive reports whether we believe a leader is currently active:
+// we are the leader, or we accepted AppendEntries from one within the
+// minimum election timeout. Such a server refuses pre-votes (§9.6).
+func (c *core) leaderIsAlive() bool {
+	if c.role == Leader {
+		return true
+	}
+	return c.leader != None && c.now.Sub(c.lastLeaderContact) < c.cfg.ElectionTimeoutMin
+}
+
+func (c *core) handleRequestVoteReply(from NodeID, args *RequestVoteArgs, reply *RequestVoteReply) {
+	if args.PreVote {
+		// A granted pre-vote always has reply.Term < args.Term, i.e.
+		// <= currentTerm. A higher term therefore means a rejection by a
+		// server that is ahead of us: adopt its term so our next attempt
+		// can succeed (this is a normal response, so Fig2/AllServers.2
+		// applies again).
+		if c.maybeStepDown(reply.Term) {
+			return
+		}
+		// Ignore stale replies from an earlier round or role.
+		if c.role != PreCandidate || args.Term != c.currentTerm+1 || !reply.VoteGranted {
+			return
+		}
+		c.votes[from] = true
+		if c.hasQuorum() {
+			c.startElection()
+		}
+		return
+	}
+
+	if c.maybeStepDown(reply.Term) { // Fig2/AllServers.2
+		return
+	}
+	// Ignore replies for an election we are no longer running.
+	if c.role != Candidate || args.Term != c.currentTerm || !reply.VoteGranted {
+		return
+	}
+	c.votes[from] = true
+	if c.hasQuorum() {
+		c.becomeLeader() // Fig2/Candidates.2
+	}
+}
+
+// isUpToDate is §5.4.1: "If the logs have last entries with different
+// terms, then the log with the later term is more up-to-date. If the logs
+// end with the same term, then whichever log is longer is more up-to-date."
+func (c *core) isUpToDate(lastIndex, lastTerm uint64) bool {
+	myIndex, myTerm := c.lastLog()
+	if lastTerm != myTerm {
+		return lastTerm > myTerm
+	}
+	return lastIndex >= myIndex
+}
+
+// ---- AppendEntries --------------------------------------------------------
+
+func (c *core) handleAppendEntries(args *AppendEntriesArgs) *AppendEntriesReply {
+	c.maybeStepDown(args.Term) // Fig2/AllServers.2
+
+	// Fig2/AppendEntries.1: "Reply false if term < currentTerm (§5.1)".
+	// The stale leader learns our term from the reply and steps down.
+	if args.Term < c.currentTerm {
+		return &AppendEntriesReply{Term: c.currentTerm}
+	}
+
+	// args.Term == currentTerm: the sender is THE leader of this term.
+	if c.role == Leader {
+		// Election Safety (§5.2): at most one leader per term. Reaching
+		// here means that invariant is already broken; refuse to continue.
+		panic(fmt.Sprintf("raft: %s is leader of term %d but got AppendEntries from %s for the same term",
+			c.id, c.currentTerm, args.LeaderID))
+	}
+	// Fig2/Candidates.3: "If AppendEntries RPC received from new leader:
+	// convert to follower" (also applies to pre-candidates).
+	if c.role != Follower {
+		c.becomeFollower(args.LeaderID)
+	}
+	c.leader = args.LeaderID
+	c.lastLeaderContact = c.now
+	// Fig2/Followers.2: AppendEntries from the current leader resets the
+	// election timer.
+	c.resetElectionTimer()
+
+	// Fig2/AppendEntries.2–5 (consistency check, conflict truncation,
+	// append, commitIndex) arrive in Phase 2. Until then only heartbeats
+	// for an identical log are accepted.
+	lastIndex, lastTerm := c.lastLog()
+	if len(args.Entries) > 0 || args.PrevLogIndex != lastIndex || args.PrevLogTerm != lastTerm {
+		return &AppendEntriesReply{Term: c.currentTerm, ConflictIndex: lastIndex + 1}
+	}
+	return &AppendEntriesReply{Term: c.currentTerm, Success: true}
+}
+
+func (c *core) handleAppendEntriesReply(_ NodeID, _ *AppendEntriesArgs, reply *AppendEntriesReply) {
+	// Fig2/AllServers.2: a follower with a higher term deposes us.
+	// (Phase 2 adds nextIndex/matchIndex bookkeeping here.)
+	c.maybeStepDown(reply.Term)
+}
+
+// ---- InstallSnapshot (term rules only until Phase 4) ------------------------
+
+func (c *core) handleInstallSnapshot(args *InstallSnapshotArgs) *InstallSnapshotReply {
+	c.maybeStepDown(args.Term) // Fig2/AllServers.2
+	// Fig13/InstallSnapshot.1: "Reply immediately if term < currentTerm".
+	// Rules 2–8 arrive in Phase 4; leaders do not send snapshots before then.
+	return &InstallSnapshotReply{Term: c.currentTerm}
+}
+
+// ---- helpers -------------------------------------------------------------
+
+func (c *core) send(m message) { c.out = append(c.out, m) }
+
+// takeOutbox returns and clears the pending outbound messages.
+func (c *core) takeOutbox() []message {
+	out := c.out
+	c.out = nil
+	return out
+}
+
+func (c *core) hasQuorum() bool { return len(c.votes) > (len(c.peers)+1)/2 }
+
+func (c *core) lastLog() (index, term uint64) {
+	if n := len(c.log); n > 0 {
+		return c.log[n-1].Index, c.log[n-1].Term
+	}
+	return c.snapIndex, c.snapTerm
+}
+
+// persist writes currentTerm and votedFor. Fig2: "Updated on stable storage
+// before responding to RPCs".
+func (c *core) persist() {
+	if err := c.store.SaveState(c.currentTerm, c.votedFor); err != nil {
+		panic(fatalError{err})
+	}
+}
+
+// Status is a point-in-time view of a node, for tests and observability.
+type Status struct {
+	ID       NodeID
+	Role     Role
+	Term     uint64
+	Leader   NodeID
+	VotedFor NodeID
+}
+
+func (c *core) status() Status {
+	return Status{ID: c.id, Role: c.role, Term: c.currentTerm, Leader: c.leader, VotedFor: c.votedFor}
+}

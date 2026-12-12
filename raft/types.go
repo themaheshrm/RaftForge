@@ -66,6 +66,11 @@ type RequestVoteArgs struct {
 	CandidateID  NodeID // candidate requesting vote
 	LastLogIndex uint64 // index of candidate's last log entry (§5.4)
 	LastLogTerm  uint64 // term of candidate's last log entry (§5.4)
+
+	// PreVote marks a pre-vote request (thesis §9.6, not in Figure 2):
+	// "would you vote for me at Term?" Term is the candidate's currentTerm+1,
+	// and neither side changes persistent state because of it.
+	PreVote bool
 }
 
 // RequestVoteReply — Figure 2 "RequestVote RPC / Results".

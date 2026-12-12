@@ -32,6 +32,9 @@ message RequestVoteRequest {
   string candidate_id = 2;
   uint64 last_log_index = 3;
   uint64 last_log_term = 4;
+  // Pre-vote request (thesis §9.6): term is the candidate's currentTerm+1
+  // and the receiver changes no state.
+  bool pre_vote = 5;
 }
 
 message RequestVoteResponse {
