@@ -26,6 +26,12 @@ type Config struct {
 	// RPCTimeout bounds each outbound RPC. Zero means HeartbeatInterval*2.
 	RPCTimeout time.Duration
 
+	// PreVote enables the pre-vote phase (thesis §9.6): before incrementing
+	// its term, a would-be candidate asks a majority whether they would vote
+	// for it. A partitioned node therefore cannot inflate its term and
+	// depose a healthy leader when it rejoins.
+	PreVote bool
+
 	// MaxEntriesPerAppend caps entries per AppendEntries. Zero means 64.
 	MaxEntriesPerAppend int
 	// ApplyBuffer is the apply channel's buffer size. Zero means 128.
