@@ -1,6 +1,7 @@
 package raft_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -364,6 +365,37 @@ func TestNodeUsesInjectedClock(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// Regression: a Handle* call whose ctx expires while the loop is running
+// the handler used to read the reply variable the loop was writing.
+// Under -race this test reproduces the data race.
+func TestHandlerDeadlineExpiryDoesNotRace(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t, 3, false, 60)
+	c.mu.Lock()
+	node := c.nodes[c.ids[0]]
+	c.mu.Unlock()
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range 300 {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Duration(j%5)*time.Microsecond)
+				r, err := node.HandleRequestVote(ctx, &raft.RequestVoteArgs{CandidateID: raft.NodeID(fmt.Sprint("x", i))})
+				if err == nil && r == nil {
+					t.Error("nil reply with nil error")
+				}
+				if err != nil && r != nil {
+					t.Error("reply returned together with an error")
+				}
+				_, _ = node.HandleAppendEntries(ctx, &raft.AppendEntriesArgs{})
+				cancel()
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestStopIsIdempotentAndRejectsRPCs(t *testing.T) {

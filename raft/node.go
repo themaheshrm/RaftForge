@@ -91,34 +91,46 @@ func (n *Node) Stop() error {
 // Status returns a snapshot of the node's Raft state.
 func (n *Node) Status() (Status, error) {
 	var s Status
-	err := n.do(context.Background(), func(c *core) { s = c.status() })
-	return s, err
+	if err := n.do(context.Background(), func(c *core) { s = c.status() }); err != nil {
+		return Status{}, err
+	}
+	return s, nil
 }
+
+// The Handle* methods below must not touch their result variable when do
+// fails: the loop may still be writing it (see do).
 
 // HandleRequestVote implements Handler.
 func (n *Node) HandleRequestVote(ctx context.Context, args *RequestVoteArgs) (*RequestVoteReply, error) {
 	var r *RequestVoteReply
-	err := n.do(ctx, func(c *core) { r = c.handleRequestVote(args) })
-	return r, err
+	if err := n.do(ctx, func(c *core) { r = c.handleRequestVote(args) }); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // HandleAppendEntries implements Handler.
 func (n *Node) HandleAppendEntries(ctx context.Context, args *AppendEntriesArgs) (*AppendEntriesReply, error) {
 	var r *AppendEntriesReply
-	err := n.do(ctx, func(c *core) { r = c.handleAppendEntries(args) })
-	return r, err
+	if err := n.do(ctx, func(c *core) { r = c.handleAppendEntries(args) }); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // HandleInstallSnapshot implements Handler.
 func (n *Node) HandleInstallSnapshot(ctx context.Context, args *InstallSnapshotArgs) (*InstallSnapshotReply, error) {
 	var r *InstallSnapshotReply
-	err := n.do(ctx, func(c *core) { r = c.handleInstallSnapshot(args) })
-	return r, err
+	if err := n.do(ctx, func(c *core) { r = c.handleInstallSnapshot(args) }); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
-// do runs f on the event loop and waits for it. The result variables f
-// writes are read only after `finished` is closed, which orders the write
-// before the read; if we give up early we never read them.
+// do runs f on the event loop and waits for it. The variables f writes may
+// be read only if do returns nil: that happens after `finished` is closed,
+// which orders the loop's write before the caller's read. If do returns an
+// error the loop may still run f later, so the caller must not read them.
 func (n *Node) do(ctx context.Context, f func(*core)) error {
 	finished := make(chan struct{})
 	ev := func(c *core) {
