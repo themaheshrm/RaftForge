@@ -33,9 +33,13 @@ type sim struct {
 	seq   uint64
 
 	// Observations.
-	leaderOf  map[uint64]NodeID // term -> the leader elected in it (Election Safety)
-	lastTerm  map[NodeID]uint64 // highest term seen per node (monotonicity)
-	elections []election
+	leaderOf   map[uint64]NodeID // term -> the leader elected in it (Election Safety)
+	lastTerm   map[NodeID]uint64 // highest term seen per node (monotonicity)
+	elections  []election
+	committed  map[uint64]uint64     // index -> term, for every entry any node committed
+	applied    map[NodeID][]ApplyMsg // per incarnation (reset on restart)
+	lastCommit map[NodeID]uint64     // per incarnation
+	events     int
 }
 
 type election struct {
@@ -53,6 +57,8 @@ type simOpts struct {
 	hb       time.Duration
 	minDelay time.Duration
 	maxDelay time.Duration
+
+	maxEntries int // MaxEntriesPerAppend (0 = default)
 }
 
 func defaultSimOpts(n int, seed uint64) simOpts {
@@ -70,6 +76,7 @@ func newSim(t testing.TB, o simOpts) *sim {
 		cfgs: map[NodeID]*Config{}, cores: map[NodeID]*core{}, stores: map[NodeID]*MemoryStorage{},
 		minDelay: o.minDelay, maxDelay: o.maxDelay,
 		leaderOf: map[uint64]NodeID{}, lastTerm: map[NodeID]uint64{},
+		committed: map[uint64]uint64{}, applied: map[NodeID][]ApplyMsg{}, lastCommit: map[NodeID]uint64{},
 	}
 	for i := range o.n {
 		s.ids = append(s.ids, NodeID(fmt.Sprintf("n%d", i+1)))
@@ -86,6 +93,10 @@ func newSim(t testing.TB, o simOpts) *sim {
 		if err := cfg.Validate(); err != nil {
 			t.Fatal(err)
 		}
+		if o.maxEntries > 0 {
+			cfg.MaxEntriesPerAppend = o.maxEntries
+		}
+		*cfg = cfg.withDefaults()
 		s.cfgs[id] = cfg
 		s.stores[id] = cfg.Storage.(*MemoryStorage)
 		s.start(id)
@@ -99,6 +110,9 @@ func (s *sim) start(id NodeID) {
 		s.t.Fatal(err)
 	}
 	s.cores[id] = newCore(s.cfgs[id], st, s.now)
+	// Volatile state starts over: a new incarnation re-applies from scratch.
+	s.applied[id] = nil
+	s.lastCommit[id] = 0
 }
 
 // crash stops id; its persistent state survives in its MemoryStorage.
@@ -250,9 +264,121 @@ func (s *sim) observe(id NodeID, f func()) {
 	f()
 	if c.role == Leader && before != Leader {
 		s.elections = append(s.elections, election{at: s.now, id: id, term: c.currentTerm})
+		s.checkLeaderCompleteness(id)
 	}
 	s.flush(id)
 	s.checkInvariants(id)
+	s.recordCommits(id)
+	for _, a := range c.takeApplies() {
+		s.recordApply(id, a)
+	}
+	s.events++
+	if s.events%64 == 0 {
+		s.checkLogMatching()
+	}
+}
+
+// recordCommits registers newly committed entries of id. State Machine
+// Safety (Figure 3): no two servers ever commit different entries at the
+// same index.
+func (s *sim) recordCommits(id NodeID) {
+	c := s.cores[id]
+	if c.commitIndex < s.lastCommit[id] {
+		s.t.Fatalf("t=%v: %s commitIndex went backwards %d -> %d", s.now.Sub(simEpoch), id, s.lastCommit[id], c.commitIndex)
+	}
+	for i := max(s.lastCommit[id], c.snapIndex) + 1; i <= c.commitIndex; i++ {
+		term := c.termAt(i)
+		if prev, ok := s.committed[i]; ok && prev != term {
+			s.t.Fatalf("t=%v: State Machine Safety violated at index %d: committed with term %d and term %d (by %s)",
+				s.now.Sub(simEpoch), i, prev, term, id)
+		}
+		s.committed[i] = term
+	}
+	s.lastCommit[id] = c.commitIndex
+}
+
+func (s *sim) recordApply(id NodeID, a ApplyMsg) {
+	prev := s.applied[id]
+	if n := len(prev); n > 0 && a.Index <= prev[n-1].Index {
+		s.t.Fatalf("%s applied index %d after %d", id, a.Index, prev[n-1].Index)
+	}
+	if term, ok := s.committed[a.Index]; !ok || term != a.Term {
+		s.t.Fatalf("%s applied (%d, term %d) which is not the committed entry (term %d, known=%v)", id, a.Index, a.Term, term, ok)
+	}
+	s.applied[id] = append(prev, a)
+}
+
+// checkLeaderCompleteness (§5.4, Figure 3): a newly elected leader's log
+// contains every entry committed in earlier terms.
+func (s *sim) checkLeaderCompleteness(id NodeID) {
+	c := s.cores[id]
+	for i, term := range s.committed {
+		if i <= c.snapIndex {
+			continue
+		}
+		if i > c.lastIndex() || c.termAt(i) != term {
+			s.t.Fatalf("t=%v: Leader Completeness violated: %s elected in term %d without committed entry %d (term %d)",
+				s.now.Sub(simEpoch), id, c.currentTerm, i, term)
+		}
+	}
+}
+
+// checkLogMatching (§5.3, Figure 3): if two logs contain an entry with the
+// same index and term, the logs are identical in all entries up through it.
+func (s *sim) checkLogMatching() {
+	live := s.live()
+	for x := 0; x < len(live); x++ {
+		for y := x + 1; y < len(live); y++ {
+			a, b := s.cores[live[x]], s.cores[live[y]]
+			top := min(a.lastIndex(), b.lastIndex())
+			lo := max(a.snapIndex, b.snapIndex)
+			// Highest index where both agree on the term...
+			match := uint64(0)
+			for i := top; i > lo; i-- {
+				if a.termAt(i) == b.termAt(i) {
+					match = i
+					break
+				}
+			}
+			// ...must have identical prefixes.
+			for i := lo + 1; i <= match; i++ {
+				ea, eb := a.entry(i), b.entry(i)
+				if ea.Term != eb.Term || ea.Type != eb.Type || string(ea.Data) != string(eb.Data) {
+					s.t.Fatalf("t=%v: Log Matching violated between %s and %s at %d (agree at %d): %+v vs %+v",
+						s.now.Sub(simEpoch), live[x], live[y], i, match, ea, eb)
+				}
+			}
+		}
+	}
+}
+
+// propose submits cmd to the current leader with the highest term, if any.
+func (s *sim) propose(cmd string) (index, term uint64, leader NodeID, ok bool) {
+	for _, id := range s.ids {
+		c := s.cores[id]
+		if c == nil || c.role != Leader {
+			continue
+		}
+		if leader == None || c.currentTerm > s.cores[leader].currentTerm {
+			leader = id
+		}
+	}
+	if leader == None {
+		return 0, 0, None, false
+	}
+	c := s.cores[leader]
+	c.now = s.now
+	s.observe(leader, func() { index, term, ok = c.propose([]byte(cmd)) })
+	return index, term, leader, ok
+}
+
+// appliedCommands returns the commands id has applied, in order.
+func (s *sim) appliedCommands(id NodeID) []string {
+	out := make([]string, 0, len(s.applied[id]))
+	for _, a := range s.applied[id] {
+		out = append(out, string(a.Command))
+	}
+	return out
 }
 
 func (s *sim) checkInvariants(id NodeID) {

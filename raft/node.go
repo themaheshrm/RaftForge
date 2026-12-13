@@ -7,8 +7,11 @@ import (
 	"time"
 )
 
-// ErrStopped is returned by calls on a node that has stopped.
-var ErrStopped = errors.New("raft: node stopped")
+// Errors returned by Node methods.
+var (
+	ErrStopped   = errors.New("raft: node stopped")
+	ErrNotLeader = errors.New("raft: not the leader")
+)
 
 // Node is a running Raft server. It owns exactly one goroutine — the event
 // loop — which is the only code that touches Raft state (the core). Every
@@ -34,8 +37,15 @@ type Node struct {
 	cancel context.CancelFunc
 	sends  sync.WaitGroup // outbound RPC goroutines
 
-	applyCh    chan ApplyMsg
-	closeApply sync.Once
+	// Apply path: the loop appends to applyQ (never blocks); the applier
+	// goroutine moves messages from applyQ to applyCh (may block on the
+	// consumer). applyQ is a hand-off buffer, not Raft state.
+	applyCh     chan ApplyMsg
+	applyMu     sync.Mutex
+	applyCond   *sync.Cond
+	applyQ      []ApplyMsg
+	applyClosed bool
+	applierDone chan struct{}
 }
 
 var _ Handler = (*Node)(nil)
@@ -54,15 +64,18 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &Node{
-		cfg:     cfg,
-		events:  make(chan func(*core)),
-		stopCh:  make(chan struct{}),
-		done:    make(chan struct{}),
-		ctx:     ctx,
-		cancel:  cancel,
-		applyCh: make(chan ApplyMsg, cfg.ApplyBuffer),
+		cfg:         cfg,
+		events:      make(chan func(*core)),
+		stopCh:      make(chan struct{}),
+		done:        make(chan struct{}),
+		ctx:         ctx,
+		cancel:      cancel,
+		applyCh:     make(chan ApplyMsg, cfg.ApplyBuffer),
+		applierDone: make(chan struct{}),
 	}
+	n.applyCond = sync.NewCond(&n.applyMu)
 	c := newCore(&n.cfg, st, cfg.Clock.Now())
+	go n.applier()
 	go n.run(c)
 	return n, nil
 }
@@ -71,7 +84,7 @@ func NewNode(cfg Config) (*Node, error) {
 func (n *Node) ID() NodeID { return n.cfg.ID }
 
 // ApplyCh delivers committed entries (see ApplyMsg for the contract).
-// Phase 1 commits nothing; the channel is closed after Stop.
+// It is closed after Stop.
 func (n *Node) ApplyCh() <-chan ApplyMsg { return n.applyCh }
 
 // Done is closed when the node has stopped, by Stop or a fatal error.
@@ -79,13 +92,38 @@ func (n *Node) Done() <-chan struct{} { return n.done }
 
 // Stop shuts the node down and waits for all of its goroutines. It returns
 // the fatal error that stopped the node earlier, if any. Idempotent.
+// Committed entries not yet received from ApplyCh are discarded; a
+// restarted node replays them.
 func (n *Node) Stop() error {
 	n.stopped.Do(func() { close(n.stopCh) })
 	<-n.done
 	n.cancel()
 	n.sends.Wait()
-	n.closeApply.Do(func() { close(n.applyCh) })
+	n.applyMu.Lock()
+	n.applyClosed = true
+	n.applyCond.Broadcast()
+	n.applyMu.Unlock()
+	<-n.applierDone
 	return n.err
+}
+
+// Propose appends cmd to the replicated log if this node is the leader and
+// returns the index and term it was assigned. Success means only that the
+// entry was appended locally: it is committed when (and if) an ApplyMsg
+// with the same Index AND Term arrives. A different Term at that Index
+// means another leader's entry won and this proposal was lost.
+func (n *Node) Propose(ctx context.Context, cmd []byte) (uint64, uint64, error) {
+	// Locals, not named results: on error the loop may still write these
+	// (see do), so the error path must neither read nor assign them.
+	var idx, trm uint64
+	var ok bool
+	if err := n.do(ctx, func(c *core) { idx, trm, ok = c.propose(cmd) }); err != nil {
+		return 0, 0, err
+	}
+	if !ok {
+		return 0, 0, ErrNotLeader
+	}
+	return idx, trm, nil
 }
 
 // Status returns a snapshot of the node's Raft state.
@@ -187,7 +225,42 @@ func (n *Node) run(c *core) {
 		for _, m := range c.takeOutbox() {
 			n.send(m)
 		}
+		if a := c.takeApplies(); len(a) > 0 {
+			n.applyMu.Lock()
+			n.applyQ = append(n.applyQ, a...)
+			n.applyCond.Signal()
+			n.applyMu.Unlock()
+		}
 		timer.Reset(n.until(c))
+	}
+}
+
+// applier moves committed entries from applyQ to applyCh in order. It is
+// the only goroutine that may block on the state machine, so a slow
+// consumer delays application but never elections or replication
+// (ApplyMsg contract rule 5).
+func (n *Node) applier() {
+	defer close(n.applierDone)
+	defer close(n.applyCh)
+	for {
+		n.applyMu.Lock()
+		for len(n.applyQ) == 0 && !n.applyClosed {
+			n.applyCond.Wait()
+		}
+		if n.applyClosed {
+			n.applyMu.Unlock()
+			return
+		}
+		batch := n.applyQ
+		n.applyQ = nil
+		n.applyMu.Unlock()
+		for _, m := range batch {
+			select {
+			case n.applyCh <- m:
+			case <-n.stopCh:
+				return
+			}
+		}
 	}
 }
 

@@ -9,10 +9,12 @@ No `hashicorp/raft`, no `etcd/raft`: every rule of the
 [extended Raft paper](https://raft.github.io/raft.pdf)'s Figure 2 maps to a line
 of code, and the code cites the rule.
 
-> **Status: Phase 1 of 8 complete — leader election (with optional PreVote).**
-> Nodes elect exactly one leader per term, survive leader crashes and
-> partitions, and keep it with heartbeats. Log replication lands in Phase 2.
-> See the [roadmap](#roadmap).
+> **Status: Phase 2 of 8 complete — leader election and log replication.**
+> A leader replicates entries, commits them under the Figure 8 rule, and
+> delivers them in order on every node's apply channel. Lagging or crashed
+> followers catch up, and uncommitted entries from a deposed leader are
+> overwritten. Durable storage (a WAL) lands in Phase 3; until then nodes
+> use in-memory storage. See the [roadmap](#roadmap).
 
 ---
 
@@ -138,9 +140,13 @@ Raft is tested at two levels:
 1. **Deterministic simulator** (`raft/sim_test.go`). The consensus logic is a
    pure `core` struct with no goroutines; the simulator drives several cores
    through virtual time with seeded delays, drops, partitions and crashes.
-   Each seed replays exactly, and Election Safety, term monotonicity and
-   "persisted state equals memory" are checked after **every event**. A
-   failure names a seed that fails every time.
+   Each seed replays exactly, and every safety property of Figure 3 —
+   Election Safety, Log Matching, Leader Completeness, State Machine Safety —
+   plus term monotonicity and "persisted state equals memory" is checked
+   after **every event**. A failure names a seed that fails every time.
+   The Figure 8 scenario is also scripted step by step
+   (`raft/replication_core_test.go`), and the test fails if the
+   current-term commit rule is removed.
 2. **Integration tests** (`raft/node_test.go`). Real `Node` goroutines, the
    real clock, and the in-memory network below.
 
@@ -228,8 +234,8 @@ chunks.
 |---|---|---|---|
 | 0 | Module layout, contracts, protobuf, in-memory network, CI | — | ✅ done |
 | 1 | Leader election: terms, `RequestVote`, randomized timeouts, heartbeats, PreVote | §5.2, §5.4.1, thesis §9.6 | ✅ done |
-| 2 | Log replication: `AppendEntries`, consistency check, current-term commit rule, fast backtracking | §5.3, §5.4.2, Fig. 8 | ⏳ next |
-| 3 | Write-ahead log persistence; crash/restart tests | Fig. 2 | |
+| 2 | Log replication: `AppendEntries`, consistency check, current-term commit rule, fast backtracking | §5.3, §5.4.2, Fig. 8 | ✅ done |
+| 3 | Write-ahead log persistence; crash/restart tests | Fig. 2 | ⏳ next |
 | 4 | Snapshots and `InstallSnapshot` | §7, Fig. 13 | |
 | 5 | KV state machine, client sessions, linearizable reads (ReadIndex), Porcupine checks | §8 | |
 | 6 | gRPC transport, KV server, Go client with leader redirect | — | |
