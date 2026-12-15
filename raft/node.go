@@ -88,6 +88,7 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 	n.applyCond = sync.NewCond(&n.applyMu)
 	c := newCore(&n.cfg, st, cfg.Clock.Now())
+	n.applyQ = c.takeApplies() // the stored snapshot, if any, comes first
 	go n.applier()
 	go n.run(c)
 	return n, nil
@@ -153,6 +154,19 @@ func (n *Node) Propose(ctx context.Context, cmd []byte) (uint64, uint64, error) 
 		return 0, 0, ErrNotLeader
 	}
 	return p.index, p.term, nil
+}
+
+// Snapshot compacts the log: data is the state machine's serialized state
+// after applying entry index (an index it received on ApplyCh). Raft makes
+// the snapshot durable, then discards the log through index; followers
+// that need discarded entries receive the snapshot instead (InstallSnapshot).
+// A snapshot at or below the current one is a no-op.
+func (n *Node) Snapshot(ctx context.Context, index uint64, data []byte) error {
+	var serr error
+	if err := n.do(ctx, func(c *core) { serr = c.takeSnapshot(index, data) }); err != nil {
+		return err
+	}
+	return serr
 }
 
 // ReadIndex returns an index at which a linearizable read may be served:
@@ -430,6 +444,12 @@ func (n *Node) send(m message) {
 				return
 			}
 			ev = func(c *core) { c.handleAppendEntriesReply(m.to, m.ae, reply) }
+		case m.is != nil:
+			reply, err := n.cfg.Transport.InstallSnapshot(ctx, m.to, m.is)
+			if err != nil {
+				return
+			}
+			ev = func(c *core) { c.handleInstallSnapshotReply(m.to, m.is, reply) }
 		default:
 			return
 		}

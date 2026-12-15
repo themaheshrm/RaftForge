@@ -45,7 +45,14 @@ type Config struct {
 	ProposeTimeout time.Duration
 	// Reads selects how Get is served (default ReadIndex).
 	Reads ReadMode
+	// SnapshotBytes: snapshot the state machine and compact the Raft log
+	// once this many bytes of log have been applied since the last
+	// snapshot (0: DefaultSnapshotBytes; negative: never).
+	SnapshotBytes int64
 }
+
+// DefaultSnapshotBytes is the log size that triggers a snapshot by default.
+const DefaultSnapshotBytes = 8 << 20
 
 // Server is one replica of the KV service: a Raft node, the state machine
 // it drives, and the gRPC KV API in front of them.
@@ -67,7 +74,15 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ProposeTimeout <= 0 {
 		cfg.ProposeTimeout = 2 * time.Second
 	}
-	return &Server{node: node, replica: kv.NewReplica(node, cfg.MaxSessions), timeout: cfg.ProposeTimeout, reads: cfg.Reads}, nil
+	var snapBytes uint64
+	switch {
+	case cfg.SnapshotBytes == 0:
+		snapBytes = DefaultSnapshotBytes
+	case cfg.SnapshotBytes > 0:
+		snapBytes = uint64(cfg.SnapshotBytes)
+	}
+	replica := kv.NewReplica(node, kv.ReplicaConfig{MaxSessions: cfg.MaxSessions, SnapshotBytes: snapBytes})
+	return &Server{node: node, replica: replica, timeout: cfg.ProposeTimeout, reads: cfg.Reads}, nil
 }
 
 // Register adds the KV service to a gRPC server.

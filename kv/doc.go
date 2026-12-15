@@ -29,4 +29,12 @@
 // replicas evict the same ones. Session state is part of Snapshot/Restore:
 // a replica restored from a snapshot must still recognize retries of
 // operations applied before it.
+//
+// # Snapshots
+//
+// With ReplicaConfig.SnapshotBytes set, the Replica snapshots once that many
+// bytes of log have been applied since the last snapshot: on the apply
+// loop, so the bytes are exactly the state at the index it passes to
+// raft.Node.Snapshot. Raft persists the snapshot before discarding any log,
+// and replays it (ApplySnapshot) at the next start or to a lagging follower.
 package kv

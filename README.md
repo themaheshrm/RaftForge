@@ -9,12 +9,15 @@ No `hashicorp/raft`, no `etcd/raft`: every rule of the
 [extended Raft paper](https://raft.github.io/raft.pdf)'s Figure 2 maps to a line
 of code, and the code cites the rule.
 
-> **Status: Phase 5 of 8 complete — linearizable reads without log writes.**
+> **Status: Phase 6 of 8 complete — snapshots and log compaction.**
 > Raft (election, replication, a checksummed fsynced WAL) drives a KV state
 > machine with Put/Get/Delete/CAS and exactly-once writes through client
 > sessions. Reads use ReadIndex: one heartbeat round to a majority, no log
-> entry, and never a stale answer from a deposed leader. Optional leader
-> leases skip the round when clocks can be trusted. See the [roadmap](#roadmap).
+> entry, and never a stale answer from a deposed leader. The state machine
+> snapshots itself (data and sessions) as the log grows; Raft discards the
+> covered log and brings lagging followers up to date with chunked
+> `InstallSnapshot`, so memory stays flat over any number of operations.
+> See the [roadmap](#roadmap).
 
 ---
 
@@ -248,6 +251,58 @@ commits writes. ReadIndex assumes nothing about clocks.
 Breaking each rule on purpose (skip confirmation, skip the no-op wait,
 count old acks) makes the matching test fail.
 
+### Snapshots
+
+When the log entries applied since the last snapshot pass
+`server.Config.SnapshotBytes` (8 MiB by default), the KV replica serializes
+its state (the map and every client session) at the index it has applied and
+hands it to `raft.Node.Snapshot`. Raft writes the snapshot durably first
+(temp file, fsync, rename, then the WAL rewritten without the covered
+entries), and only then drops those entries from memory. A follower whose
+next entry has been compacted away gets the snapshot instead, through
+`InstallSnapshot` (Figure 13), in chunks of `SnapshotChunkSize` (64 KiB):
+
+- one chunk in flight per follower; each reply says which offset the
+  follower expects next, so lost, duplicated or reordered chunks and a
+  follower restarting mid-transfer all converge without guessing;
+- a transfer keeps the snapshot it started with even if the leader compacts
+  again meanwhile (any committed snapshot is valid), so a large snapshot
+  cannot be restarted forever; chunks are tied to the sending leader's
+  term and never mix across leaders;
+- the follower installs only when the last chunk arrives, keeps the log
+  entries after the snapshot if they match it (Fig. 13 rule 6), otherwise
+  discards its log (rule 7), and delivers `ApplySnapshot` to the state
+  machine (rule 8). A snapshot no newer than its commit index is ignored,
+  so the state machine never moves backwards.
+
+After a snapshot the log no longer starts at index 1. All the offset
+arithmetic (index to slice position, the snapshot point's term, ranges,
+truncation, rules 6–7) lives in `raft/log.go` behind range-checked helpers
+that panic on a stray index. `raft/log_test.go` tests each one at its
+boundaries, with and without an offset.
+
+Compaction exposed a replication flaw that only shows at high load. With no
+limit on AppendEntries in flight, each proposal and each reply sent another
+RPC carrying the same entries, and replies arrived faster than the leader
+could drain them. With 256 writers, replication stopped completely. The
+leader now keeps at most one AppendEntries or chunk outstanding per follower
+outside heartbeats, so entries proposed meanwhile go out together when the
+reply arrives. Throughput in the test below went from about 14k to 54–79k
+ops/s.
+
+| Test | What it shows |
+|---|---|
+| `server.TestFollowerOffline10kEntriesCatchesUpViaInstallSnapshot` | A follower is down for 10,000 writes while the others compact past its log. On restart it catches up through a multi-chunk snapshot and ends byte-identical to the leader, sessions included. |
+| `raft.TestSimFollowerOffline10kEntriesCatchesUpViaInstallSnapshot` | The same scenario in the simulator, with and without 20% message loss, safety checked after every event. |
+| `raft.TestSimSnapshotsUnderChaos` | A snapshot every 5 entries, 16-byte chunks, crashes, restarts and delays. Each installed snapshot must be exactly the committed prefix. |
+| `storage.TestCrashDuringSnapshotWriteRecoversConsistentState` | Real stack on the WAL. The process dies inside the 1st or 4th snapshot, at each write step (including a half-written temp file). Every acknowledged write survives, sessions still deduplicate a retried request, and the node keeps working. |
+| `server.TestMemoryStaysBoundedOver1MOps` | One million writes on a 3-node cluster (100k with `-short`). Every node's Raft log stays under ~1 MB and the live heap stays flat at ~5–13 MB. With compaction off, the log reaches 16 MB and the heap 110 MB after only 100k ops. |
+
+Breaking any of these on purpose makes a test fail: reinstalling an older
+snapshot, an off-by-one in the index-to-position helper, keeping a
+conflicting suffix (rule 7), restarting a transfer on every new snapshot,
+or turning compaction off.
+
 ### The in-memory network
 
 Integration tests run on **`transport/inmem`**, a simulated network that
@@ -323,8 +378,8 @@ result instead of applying it twice. Responses carry a status:
 | `SESSION_EXPIRED` | Session evicted; exactly-once no longer guaranteed. | Register a new session. |
 
 Raft's own RPCs are in [`proto/raftpb/raft.proto`](proto/raftpb/raft.proto);
-`InstallSnapshot` is a client-streamed RPC carrying Figure 13's `offset`/`done`
-chunks.
+`InstallSnapshot` carries one Figure 13 `offset`/`done` chunk per call, and
+its reply names the next offset.
 
 ## Roadmap
 
@@ -336,8 +391,8 @@ chunks.
 | 3 | Write-ahead log persistence, torn-write recovery, group commit; crash/restart tests | Fig. 2 | ✅ done |
 | 4 | KV state machine, client sessions (exactly-once), gRPC KV API, Go client with leader redirect and backoff | §8, thesis §6.3 | ✅ done |
 | 5 | Linearizable reads: ReadIndex with the term-start no-op, optional leader leases | thesis §6.4, §6.4.1 | ✅ done |
-| 6 | Snapshots and `InstallSnapshot` (sessions included) | §7, Fig. 13 | ⏳ next |
-| 7 | gRPC Raft transport, runnable server binary, Porcupine linearizability checks; chaos harness, metrics, load generator | — | |
+| 6 | Snapshots and chunked `InstallSnapshot` (sessions included), replication flow control | §7, Fig. 13 | ✅ done |
+| 7 | gRPC Raft transport, runnable server binary, Porcupine linearizability checks; chaos harness, metrics, load generator | — | ⏳ next |
 | 8 | *(optional)* CheckQuorum, single-server membership changes | §6, thesis §4 | |
 
 Every phase is gated on `make race` (`-race -count=50`) passing in CI.

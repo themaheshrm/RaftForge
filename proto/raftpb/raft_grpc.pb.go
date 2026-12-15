@@ -34,9 +34,10 @@ const (
 type RaftClient interface {
 	RequestVote(ctx context.Context, in *RequestVoteRequest, opts ...grpc.CallOption) (*RequestVoteResponse, error)
 	AppendEntries(ctx context.Context, in *AppendEntriesRequest, opts ...grpc.CallOption) (*AppendEntriesResponse, error)
-	// Client-streamed chunks (Figure 13 offset/done). The receiver reassembles
-	// the snapshot before handing a complete raft.InstallSnapshotArgs to Raft.
-	InstallSnapshot(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[InstallSnapshotChunk, InstallSnapshotResponse], error)
+	// One chunk per call (Figure 13 offset/done). Raft itself chunks the
+	// snapshot and reassembles it, and each reply tells the leader which
+	// offset to send next, so lost and duplicated chunks self-correct.
+	InstallSnapshot(ctx context.Context, in *InstallSnapshotChunk, opts ...grpc.CallOption) (*InstallSnapshotResponse, error)
 }
 
 type raftClient struct {
@@ -67,18 +68,15 @@ func (c *raftClient) AppendEntries(ctx context.Context, in *AppendEntriesRequest
 	return out, nil
 }
 
-func (c *raftClient) InstallSnapshot(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[InstallSnapshotChunk, InstallSnapshotResponse], error) {
+func (c *raftClient) InstallSnapshot(ctx context.Context, in *InstallSnapshotChunk, opts ...grpc.CallOption) (*InstallSnapshotResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &Raft_ServiceDesc.Streams[0], Raft_InstallSnapshot_FullMethodName, cOpts...)
+	out := new(InstallSnapshotResponse)
+	err := c.cc.Invoke(ctx, Raft_InstallSnapshot_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	x := &grpc.GenericClientStream[InstallSnapshotChunk, InstallSnapshotResponse]{ClientStream: stream}
-	return x, nil
+	return out, nil
 }
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type Raft_InstallSnapshotClient = grpc.ClientStreamingClient[InstallSnapshotChunk, InstallSnapshotResponse]
 
 // RaftServer is the server API for Raft service.
 // All implementations must embed UnimplementedRaftServer
@@ -86,9 +84,10 @@ type Raft_InstallSnapshotClient = grpc.ClientStreamingClient[InstallSnapshotChun
 type RaftServer interface {
 	RequestVote(context.Context, *RequestVoteRequest) (*RequestVoteResponse, error)
 	AppendEntries(context.Context, *AppendEntriesRequest) (*AppendEntriesResponse, error)
-	// Client-streamed chunks (Figure 13 offset/done). The receiver reassembles
-	// the snapshot before handing a complete raft.InstallSnapshotArgs to Raft.
-	InstallSnapshot(grpc.ClientStreamingServer[InstallSnapshotChunk, InstallSnapshotResponse]) error
+	// One chunk per call (Figure 13 offset/done). Raft itself chunks the
+	// snapshot and reassembles it, and each reply tells the leader which
+	// offset to send next, so lost and duplicated chunks self-correct.
+	InstallSnapshot(context.Context, *InstallSnapshotChunk) (*InstallSnapshotResponse, error)
 	mustEmbedUnimplementedRaftServer()
 }
 
@@ -105,8 +104,8 @@ func (UnimplementedRaftServer) RequestVote(context.Context, *RequestVoteRequest)
 func (UnimplementedRaftServer) AppendEntries(context.Context, *AppendEntriesRequest) (*AppendEntriesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method AppendEntries not implemented")
 }
-func (UnimplementedRaftServer) InstallSnapshot(grpc.ClientStreamingServer[InstallSnapshotChunk, InstallSnapshotResponse]) error {
-	return status.Error(codes.Unimplemented, "method InstallSnapshot not implemented")
+func (UnimplementedRaftServer) InstallSnapshot(context.Context, *InstallSnapshotChunk) (*InstallSnapshotResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InstallSnapshot not implemented")
 }
 func (UnimplementedRaftServer) mustEmbedUnimplementedRaftServer() {}
 func (UnimplementedRaftServer) testEmbeddedByValue()              {}
@@ -165,12 +164,23 @@ func _Raft_AppendEntries_Handler(srv interface{}, ctx context.Context, dec func(
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Raft_InstallSnapshot_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(RaftServer).InstallSnapshot(&grpc.GenericServerStream[InstallSnapshotChunk, InstallSnapshotResponse]{ServerStream: stream})
+func _Raft_InstallSnapshot_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InstallSnapshotChunk)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RaftServer).InstallSnapshot(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Raft_InstallSnapshot_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RaftServer).InstallSnapshot(ctx, req.(*InstallSnapshotChunk))
+	}
+	return interceptor(ctx, in, info, handler)
 }
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type Raft_InstallSnapshotServer = grpc.ClientStreamingServer[InstallSnapshotChunk, InstallSnapshotResponse]
 
 // Raft_ServiceDesc is the grpc.ServiceDesc for Raft service.
 // It's only intended for direct use with grpc.RegisterService,
@@ -187,13 +197,11 @@ var Raft_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "AppendEntries",
 			Handler:    _Raft_AppendEntries_Handler,
 		},
-	},
-	Streams: []grpc.StreamDesc{
 		{
-			StreamName:    "InstallSnapshot",
-			Handler:       _Raft_InstallSnapshot_Handler,
-			ClientStreams: true,
+			MethodName: "InstallSnapshot",
+			Handler:    _Raft_InstallSnapshot_Handler,
 		},
 	},
+	Streams:  []grpc.StreamDesc{},
 	Metadata: "proto/raftpb/raft.proto",
 }

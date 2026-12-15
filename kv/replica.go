@@ -26,7 +26,22 @@ type Raft interface {
 	Propose(ctx context.Context, cmd []byte) (index, term uint64, err error)
 	ReadIndex(ctx context.Context) (uint64, error)
 	ApplyCh() <-chan raft.ApplyMsg
+	Snapshot(ctx context.Context, index uint64, data []byte) error
 }
+
+// ReplicaConfig configures a Replica.
+type ReplicaConfig struct {
+	// MaxSessions bounds the client session table (0 = DefaultMaxSessions).
+	MaxSessions int
+	// SnapshotBytes: once the log entries applied since the last snapshot
+	// exceed this many bytes, the replica snapshots its state (map and
+	// sessions) and Raft discards the log up to that point. 0 disables.
+	SnapshotBytes uint64
+}
+
+// logEntryOverhead approximates the fixed cost of one log entry beyond its
+// command bytes (raft's entryOverhead), so small commands still add up.
+const logEntryOverhead = 40
 
 // Replica runs a StateMachine on one Raft node: it applies every committed
 // command in log order and hands each result to the caller that proposed
@@ -44,6 +59,10 @@ type Replica struct {
 	advanced chan struct{} // closed (and replaced) whenever applied grows
 	stopped  bool
 	done     chan struct{}
+
+	snapBytes uint64 // ReplicaConfig.SnapshotBytes
+	sinceSnap uint64 // log bytes applied since the last snapshot
+	snapshots uint64 // snapshots taken (for tests and metrics)
 }
 
 type waiter struct {
@@ -60,13 +79,13 @@ type outcome struct {
 
 // NewReplica starts applying node's committed entries to a new state
 // machine. It stops when node's apply channel closes.
-func NewReplica(node Raft, maxSessions int) *Replica {
+func NewReplica(node Raft, cfg ReplicaConfig) *Replica {
 	var seed [8]byte
 	_, _ = rand.Read(seed[:]) // crypto/rand.Read never fails
 	r := &Replica{
 		node: node, nonce: binary.LittleEndian.Uint64(seed[:]),
-		sm: NewStateMachine(maxSessions), waiting: map[uint64]*waiter{}, placed: map[*waiter]struct{}{},
-		done: make(chan struct{}), advanced: make(chan struct{}),
+		sm: NewStateMachine(cfg.MaxSessions), waiting: map[uint64]*waiter{}, placed: map[*waiter]struct{}{},
+		done: make(chan struct{}), advanced: make(chan struct{}), snapBytes: cfg.SnapshotBytes,
 	}
 	go r.applyLoop()
 	return r
@@ -149,6 +168,7 @@ func (r *Replica) applyLoop() {
 				panic(fmt.Sprintf("kv: restore snapshot at %d: %v", m.Index, err))
 			}
 			r.advance(m.Index)
+			r.sinceSnap = 0
 			r.mu.Unlock()
 		case raft.ApplyCommand:
 			c, err := DecodeCommand(m.Command)
@@ -166,7 +186,9 @@ func (r *Replica) applyLoop() {
 				r.finish(w, outcome{res: res})
 			}
 			r.advance(m.Index)
+			r.sinceSnap += logEntryOverhead + uint64(len(m.Command))
 			r.mu.Unlock()
+			r.maybeSnapshot()
 		}
 	}
 	r.mu.Lock()
@@ -175,6 +197,34 @@ func (r *Replica) applyLoop() {
 		r.finish(w, outcome{err: ErrStopped})
 	}
 	r.mu.Unlock()
+}
+
+// maybeSnapshot compacts the log once enough has been applied since the
+// last snapshot. Runs on the apply loop, so the state serialized is exactly
+// the state at r.applied: nothing else mutates the state machine. Raft
+// makes the snapshot durable before discarding any log, so a crash at any
+// point leaves either the old snapshot plus the full log, or the new one.
+func (r *Replica) maybeSnapshot() {
+	if r.snapBytes == 0 || r.sinceSnap < r.snapBytes {
+		return
+	}
+	r.mu.Lock()
+	index, data := r.applied, r.sm.Snapshot()
+	r.sinceSnap = 0
+	r.mu.Unlock()
+	// Errors mean the node stopped; the next incarnation snapshots again.
+	if err := r.node.Snapshot(context.Background(), index, data); err == nil {
+		r.mu.Lock()
+		r.snapshots++
+		r.mu.Unlock()
+	}
+}
+
+// Snapshots is the number of snapshots this replica has taken.
+func (r *Replica) Snapshots() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.snapshots
 }
 
 // advance records that everything up to index is applied, failing every
