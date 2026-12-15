@@ -268,16 +268,27 @@ func (c *core) becomeLeader() {
 // after entry applied to state machine"). The response half is the KV
 // layer's job: it waits for an ApplyMsg at (index, term).
 func (c *core) propose(data []byte) (index, term uint64, ok bool) {
-	if c.role != Leader {
+	return c.proposeBatch([][]byte{data})
+}
+
+// proposeBatch appends several commands with ONE durable AppendLog call
+// (group commit: one fsync for the batch) and one AppendEntries per peer.
+// The commands get consecutive indexes starting at first.
+func (c *core) proposeBatch(cmds [][]byte) (first, term uint64, ok bool) {
+	if c.role != Leader || len(cmds) == 0 {
 		return 0, 0, false
 	}
-	e := LogEntry{Index: c.lastIndex() + 1, Term: c.currentTerm, Type: EntryNormal, Data: cloneBytes(data)}
-	c.appendLocal(e)
+	first = c.lastIndex() + 1
+	es := make([]LogEntry, len(cmds))
+	for i, d := range cmds {
+		es[i] = LogEntry{Index: first + uint64(i), Term: c.currentTerm, Type: EntryNormal, Data: cloneBytes(d)}
+	}
+	c.appendLocal(es...)
 	for _, p := range c.peers {
 		c.sendAppend(p)
 	}
 	c.advanceCommitIndex() // single-node cluster
-	return e.Index, e.Term, true
+	return first, c.currentTerm, true
 }
 
 // ---- RequestVote ----------------------------------------------------------
