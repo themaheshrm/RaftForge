@@ -9,12 +9,12 @@ No `hashicorp/raft`, no `etcd/raft`: every rule of the
 [extended Raft paper](https://raft.github.io/raft.pdf)'s Figure 2 maps to a line
 of code, and the code cites the rule.
 
-> **Status: Phase 4 of 8 complete — a replicated KV store with exactly-once writes.**
+> **Status: Phase 5 of 8 complete — linearizable reads without log writes.**
 > Raft (election, replication, a checksummed fsynced WAL) drives a KV state
-> machine with Put/Get/Delete/CAS. Client sessions deduplicate retries, a
-> gRPC API answers NOT_LEADER with a leader hint, and the Go client follows
-> hints and retries with backoff. Every write is applied exactly once
-> across leader crashes and lost replies. See the [roadmap](#roadmap).
+> machine with Put/Get/Delete/CAS and exactly-once writes through client
+> sessions. Reads use ReadIndex: one heartbeat round to a majority, no log
+> entry, and never a stale answer from a deposed leader. Optional leader
+> leases skip the round when clocks can be trusted. See the [roadmap](#roadmap).
 
 ---
 
@@ -209,6 +209,45 @@ duplicate:
 With dedup disabled, both churn tests fail: replicas apply more writes
 than clients issued, and a retried chain step reports "failed".
 
+### Linearizable reads
+
+`Get` is served with **ReadIndex** (thesis §6.4) instead of a log entry; the
+reasoning is in [`raft/read.go`](raft/read.go):
+
+1. The leader waits until an entry of its **current term** is committed.
+   That is what the term-start **no-op** is for: a new leader holds every
+   committed entry but may not *know* how far commitment went (the
+   Figure 8 rule stops it from committing older-term entries by counting
+   replicas), so until its no-op commits, its `commitIndex` can sit below a
+   write the previous leader already acknowledged.
+2. `readIndex := commitIndex`.
+3. It sends a heartbeat round and waits for a majority to acknowledge a
+   round **sent after the read arrived**: proof that no newer leader
+   existed when the read began. One round serves every read queued behind it.
+4. The state machine waits until it has applied `readIndex`, then reads
+   locally.
+
+**Leases** (`raft.Config.LeaseReads`, off by default) skip step 3 for
+`ElectionTimeoutMin·(1−ρ)/(1+ρ)` after a confirmed round, and make
+followers refuse votes for `ElectionTimeoutMin` after hearing from a leader
+(thesis §4.2.3), so no successor can be elected during the lease. The catch
+is time: the lease runs on the leader's clock and the vote fence on the
+followers'. If the leader's clock runs slower than the bound ρ assumes
+(a paused VM, a suspended host, a bad NTP slew), it keeps "holding" a lease
+that has expired in real time, and serves stale reads while a new leader
+commits writes. ReadIndex assumes nothing about clocks.
+
+| Test | What it shows |
+|---|---|
+| `server.TestNoStaleReadFromDeposedLeader` | A leader cut off from the majority, still believing it leads, is asked for `x` after the new leader committed `x=2`. ReadIndex (with or without leases) and log reads refuse with `RETRY`; none returns the stale `x=1`. |
+| `server.TestLocalReadsAreStale` | The same scenario with reads served from local state returns the stale `x=1`, so the test above would fail without ReadIndex. |
+| `raft.TestReadIndexWaitsForNoop` | A new leader whose `commitIndex` lags behind an acknowledged write does not answer until its no-op commits. |
+| `raft.TestReadIndexIgnoresAcksFromBeforeTheRead` | Acks of heartbeats sent before the read do not confirm it. |
+| `raft.TestLeaseReadsNeedBoundedClockDrift` | Same partition, two leader clocks: an accurate one lets the lease expire (safe); a slow one serves a stale lease read. |
+
+Breaking each rule on purpose (skip confirmation, skip the no-op wait,
+count old acks) makes the matching test fail.
+
 ### The in-memory network
 
 Integration tests run on **`transport/inmem`**, a simulated network that
@@ -296,9 +335,9 @@ chunks.
 | 2 | Log replication: `AppendEntries`, consistency check, current-term commit rule, fast backtracking | §5.3, §5.4.2, Fig. 8 | ✅ done |
 | 3 | Write-ahead log persistence, torn-write recovery, group commit; crash/restart tests | Fig. 2 | ✅ done |
 | 4 | KV state machine, client sessions (exactly-once), gRPC KV API, Go client with leader redirect and backoff | §8, thesis §6.3 | ✅ done |
-| 5 | Snapshots and `InstallSnapshot` (sessions included) | §7, Fig. 13 | ⏳ next |
-| 6 | gRPC Raft transport, runnable server binary, ReadIndex reads, Porcupine linearizability checks | thesis §6.4 | |
-| 7 | Chaos harness, Prometheus metrics, load generator, Docker Compose cluster | — | |
+| 5 | Linearizable reads: ReadIndex with the term-start no-op, optional leader leases | thesis §6.4, §6.4.1 | ✅ done |
+| 6 | Snapshots and `InstallSnapshot` (sessions included) | §7, Fig. 13 | ⏳ next |
+| 7 | gRPC Raft transport, runnable server binary, Porcupine linearizability checks; chaos harness, metrics, load generator | — | |
 | 8 | *(optional)* CheckQuorum, single-server membership changes | §6, thesis §4 | |
 
 Every phase is gated on `make race` (`-race -count=50`) passing in CI.

@@ -87,6 +87,11 @@ type AppendEntriesArgs struct {
 	PrevLogTerm  uint64     // term of PrevLogIndex entry
 	Entries      []LogEntry // log entries to store (empty for heartbeat)
 	LeaderCommit uint64     // leader's commitIndex
+
+	// round is the leader's heartbeat round when it sent this (read.go).
+	// Local bookkeeping only: transports do not carry it, and the leader
+	// reads it from its own copy when the reply comes back.
+	round uint64
 }
 
 // AppendEntriesReply — Figure 2 "AppendEntries RPC / Results", plus the

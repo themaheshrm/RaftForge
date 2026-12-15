@@ -14,6 +14,25 @@ import (
 	"github.com/themaheshrm/RaftForge/raft"
 )
 
+// ReadMode selects how Get is served.
+type ReadMode int
+
+const (
+	// ReadIndex (the default): the leader confirms leadership with a
+	// heartbeat round (or a lease, if Raft.LeaseReads), waits until its
+	// state machine has applied the commit index, and reads locally.
+	// Linearizable, no log write (thesis §6.4).
+	ReadIndex ReadMode = iota
+	// ReadsThroughLog: every Get is a log entry. Linearizable, but costs a
+	// replicated, fsynced write per read.
+	ReadsThroughLog
+	// ReadsLocalUnsafe: a node that believes it is the leader reads its
+	// local state with no confirmation. NOT linearizable: a deposed leader
+	// that has not noticed yet serves stale data. Exists to demonstrate
+	// that (server.TestLocalReadsAreStale); never use it.
+	ReadsLocalUnsafe
+)
+
 // Config configures one KV server.
 type Config struct {
 	// Raft configures the node (ID, peers, transport, storage, timers).
@@ -24,6 +43,8 @@ type Config struct {
 	// commit before answering RETRY (0: 2s). It is also capped by the
 	// request's own deadline.
 	ProposeTimeout time.Duration
+	// Reads selects how Get is served (default ReadIndex).
+	Reads ReadMode
 }
 
 // Server is one replica of the KV service: a Raft node, the state machine
@@ -33,6 +54,7 @@ type Server struct {
 	node    *raft.Node
 	replica *kv.Replica
 	timeout time.Duration
+	reads   ReadMode
 }
 
 // New starts the Raft node and the state machine. Register the server on a
@@ -45,7 +67,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ProposeTimeout <= 0 {
 		cfg.ProposeTimeout = 2 * time.Second
 	}
-	return &Server{node: node, replica: kv.NewReplica(node, cfg.MaxSessions), timeout: cfg.ProposeTimeout}, nil
+	return &Server{node: node, replica: kv.NewReplica(node, cfg.MaxSessions), timeout: cfg.ProposeTimeout, reads: cfg.Reads}, nil
 }
 
 // Register adds the KV service to a gRPC server.
@@ -76,16 +98,45 @@ func (s *Server) RegisterSession(ctx context.Context, _ *kvpb.RegisterSessionReq
 	return &kvpb.RegisterSessionResponse{Header: h, ClientId: res.ClientID}, nil
 }
 
-// Get implements kvpb.KVServer. Reads go through the log like writes, so
-// a deposed leader that does not know it yet cannot serve a stale value:
-// its entry never commits. (ReadIndex, thesis §6.4, would skip the log
-// write; it is a later optimization.)
+// Get implements kvpb.KVServer. See ReadMode for how it is served.
 func (s *Server) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetResponse, error) {
-	res, h, err := s.do(ctx, kv.Command{Op: kv.OpGet, Key: req.GetKey()})
+	var res kv.Result
+	var h *kvpb.ResponseHeader
+	var err error
+	switch s.reads {
+	case ReadsThroughLog:
+		res, h, err = s.do(ctx, kv.Command{Op: kv.OpGet, Key: req.GetKey()})
+	case ReadsLocalUnsafe:
+		if st, serr := s.node.Status(); serr != nil || st.Role != raft.Leader { //nolint:contextcheck // local status query
+			h = &kvpb.ResponseHeader{Status: kvpb.Status_STATUS_NOT_LEADER, LeaderHint: s.leaderHint()} //nolint:contextcheck // see leaderHint
+		} else {
+			res, h = s.replica.ReadLocal(req.GetKey()), &kvpb.ResponseHeader{Status: kvpb.Status_STATUS_OK}
+		}
+	default:
+		res, h, err = s.read(ctx, req.GetKey())
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &kvpb.GetResponse{Header: h, Found: res.Found, Value: res.Value}, nil
+}
+
+// read serves a ReadIndex read. Every failure means the read was not
+// served, so any status the client retries on is safe.
+func (s *Server) read(ctx context.Context, key string) (kv.Result, *kvpb.ResponseHeader, error) {
+	rctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	res, err := s.replica.Read(rctx, key)
+	switch {
+	case err == nil:
+		return res, &kvpb.ResponseHeader{Status: kvpb.Status_STATUS_OK}, nil
+	case errors.Is(err, raft.ErrNotLeader):
+		return res, &kvpb.ResponseHeader{Status: kvpb.Status_STATUS_NOT_LEADER, LeaderHint: s.leaderHint()}, nil //nolint:contextcheck // see leaderHint
+	case ctx.Err() != nil:
+		return res, nil, status.FromContextError(ctx.Err()).Err()
+	default: // lost leadership, no majority in time, or stopping
+		return res, &kvpb.ResponseHeader{Status: kvpb.Status_STATUS_RETRY, LeaderHint: s.leaderHint()}, nil //nolint:contextcheck // see leaderHint
+	}
 }
 
 // Put implements kvpb.KVServer.

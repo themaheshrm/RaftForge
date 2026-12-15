@@ -7,6 +7,9 @@
 // outcome is unknown, and retrying with the same (client_id, seq) is safe.
 // An unknown or evicted session answers SESSION_EXPIRED.
 //
+// Get is linearizable without a log write: see ReadMode (ReadIndex by
+// default).
+//
 // Raft traffic between servers goes through whatever raft.Transport the
 // Config carries; tests use transport/inmem.
 package server

@@ -1,6 +1,9 @@
 // Package kv is the replicated key-value state machine.
 //
-// Every operation (Get included) is a Raft log entry. A Replica consumes
+// Writes and session registrations are Raft log entries. Reads use
+// Replica.Read: Raft's ReadIndex confirms leadership, the replica waits
+// until it has applied that index, then reads locally, with no log entry
+// (thesis §6.4). A Replica consumes
 // its node's ApplyMsg stream, applies each committed Command to the
 // StateMachine in log order, and hands the result to the caller that
 // proposed it, matched by a per-proposal nonce. If a different entry wins

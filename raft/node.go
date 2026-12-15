@@ -31,12 +31,17 @@ type Node struct {
 	// proposals queues Propose calls separately from other events so the
 	// loop can take every queued one at once (see Config.MaxProposalBatch).
 	proposals chan *proposal
-	batch     []*proposal   // reused by the loop
-	cmds      [][]byte      // reused by the loop
-	stopCh    chan struct{} // closed to ask the loop to exit
-	stopped   sync.Once
-	done      chan struct{} // closed when the loop has exited
-	err       error         // fatal error; written by the loop before done closes
+	batch     []*proposal // reused by the loop
+	cmds      [][]byte    // reused by the loop
+	// readq queues ReadIndex calls; the loop confirms every queued read
+	// with one heartbeat round. inflight is the loop's own table.
+	readq    chan *readCall
+	inflight map[uint64]*readCall
+	readSeq  uint64
+	stopCh   chan struct{} // closed to ask the loop to exit
+	stopped  sync.Once
+	done     chan struct{} // closed when the loop has exited
+	err      error         // fatal error; written by the loop before done closes
 
 	ctx    context.Context // cancelled on Stop; parent of every outbound RPC
 	cancel context.CancelFunc
@@ -72,6 +77,8 @@ func NewNode(cfg Config) (*Node, error) {
 		cfg:         cfg,
 		events:      make(chan func(*core)),
 		proposals:   make(chan *proposal, cfg.MaxProposalBatch),
+		readq:       make(chan *readCall, cfg.MaxProposalBatch),
+		inflight:    map[uint64]*readCall{},
 		stopCh:      make(chan struct{}),
 		done:        make(chan struct{}),
 		ctx:         ctx,
@@ -146,6 +153,65 @@ func (n *Node) Propose(ctx context.Context, cmd []byte) (uint64, uint64, error) 
 		return 0, 0, ErrNotLeader
 	}
 	return p.index, p.term, nil
+}
+
+// ReadIndex returns an index at which a linearizable read may be served:
+// once the state machine has applied it, its state reflects every write
+// that completed before ReadIndex was called (thesis §6.4). The index is
+// always that of a delivered entry (or 0, or a snapshot's), so waiting for
+// an ApplyMsg with Index >= it terminates. Only the
+// leader can answer; others return ErrNotLeader. ErrLeadershipLost means
+// the leader stepped down first; the read was not served.
+//
+// It costs one heartbeat round to a majority, shared by every read queued
+// behind it, and no log write. With Config.LeaseReads, a leader holding a
+// lease answers without the round.
+func (n *Node) ReadIndex(ctx context.Context) (uint64, error) {
+	r := &readCall{done: make(chan struct{})}
+	select {
+	case n.readq <- r:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-n.done:
+		return 0, ErrStopped
+	}
+	select {
+	case <-r.done:
+		return r.index, r.err
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-n.done:
+		return 0, ErrStopped
+	}
+}
+
+// readCall is one queued ReadIndex call; the loop fills index/err and
+// closes done.
+type readCall struct {
+	done  chan struct{}
+	index uint64
+	err   error
+}
+
+// readQueued registers r and every read queued behind it. Runs on the loop.
+func (n *Node) readQueued(c *core, r *readCall) {
+	ids := []uint64{n.addRead(r)}
+drain:
+	for len(ids) < n.cfg.MaxProposalBatch {
+		select {
+		case q := <-n.readq:
+			ids = append(ids, n.addRead(q))
+		default:
+			break drain
+		}
+	}
+	c.requestReads(ids)
+}
+
+func (n *Node) addRead(r *readCall) uint64 {
+	n.readSeq++
+	n.inflight[n.readSeq] = r
+	return n.readSeq
 }
 
 // proposal is one queued Propose call. The loop sets index, term and ok,
@@ -279,6 +345,9 @@ func (n *Node) run(c *core) {
 		case p := <-n.proposals:
 			c.now = clock.Now()
 			n.proposeQueued(c, p)
+		case r := <-n.readq:
+			c.now = clock.Now()
+			n.readQueued(c, r)
 		case <-timer.C():
 			c.now = clock.Now()
 			c.tick()
@@ -287,6 +356,13 @@ func (n *Node) run(c *core) {
 		// is durable — do messages leave the node.
 		for _, m := range c.takeOutbox() {
 			n.send(m)
+		}
+		for _, r := range c.takeReads() {
+			if call := n.inflight[r.id]; call != nil {
+				delete(n.inflight, r.id)
+				call.index, call.err = r.index, r.err
+				close(call.done)
+			}
 		}
 		if a := c.takeApplies(); len(a) > 0 {
 			n.applyMu.Lock()

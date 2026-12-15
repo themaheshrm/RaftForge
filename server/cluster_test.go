@@ -53,12 +53,15 @@ type kvCluster struct {
 	lossMu    sync.Mutex
 	lossRand  *rand.Rand
 
+	reads  server.ReadMode // for every server
+	leases bool            // raft.Config.LeaseReads
+
 	mu     sync.Mutex
 	nodes  map[raft.NodeID]*kvNode // nil = down
 	starts int
 }
 
-func newKVCluster(t *testing.T, n int, seed uint64) *kvCluster {
+func newKVCluster(t *testing.T, n int, seed uint64, opts ...func(*kvCluster)) *kvCluster {
 	t.Helper()
 	c := &kvCluster{
 		t: t, net: inmem.New(inmem.Options{Seed: seed}), stores: map[raft.NodeID]*raft.MemoryStorage{},
@@ -68,6 +71,9 @@ func newKVCluster(t *testing.T, n int, seed uint64) *kvCluster {
 		id := raft.NodeID(fmt.Sprintf("n%d", i+1))
 		c.ids = append(c.ids, id)
 		c.stores[id] = raft.NewMemoryStorage()
+	}
+	for _, o := range opts {
+		o(c)
 	}
 	for _, id := range c.ids {
 		c.start(id)
@@ -91,11 +97,12 @@ func (c *kvCluster) start(id raft.NodeID) {
 		Raft: raft.Config{
 			ID: id, Peers: c.ids,
 			ElectionTimeoutMin: electMin, ElectionTimeoutMax: electMax, HeartbeatInterval: heartbeat,
-			PreVote: true,
-			Clock:   raft.RealClock(), Rand: rand.New(rand.NewPCG(seed, 3)),
+			PreVote: true, LeaseReads: c.leases,
+			Clock: raft.RealClock(), Rand: rand.New(rand.NewPCG(seed, 3)),
 			Transport: c.net.Endpoint(id), Storage: c.stores[id],
 		},
 		ProposeTimeout: 500 * time.Millisecond,
+		Reads:          c.reads,
 	})
 	if err != nil {
 		c.t.Fatal(err)
