@@ -27,11 +27,16 @@ var (
 type Node struct {
 	cfg Config
 
-	events  chan func(*core)
-	stopCh  chan struct{} // closed to ask the loop to exit
-	stopped sync.Once
-	done    chan struct{} // closed when the loop has exited
-	err     error         // fatal error; written by the loop before done closes
+	events chan func(*core)
+	// proposals queues Propose calls separately from other events so the
+	// loop can take every queued one at once (see Config.MaxProposalBatch).
+	proposals chan *proposal
+	batch     []*proposal   // reused by the loop
+	cmds      [][]byte      // reused by the loop
+	stopCh    chan struct{} // closed to ask the loop to exit
+	stopped   sync.Once
+	done      chan struct{} // closed when the loop has exited
+	err       error         // fatal error; written by the loop before done closes
 
 	ctx    context.Context // cancelled on Stop; parent of every outbound RPC
 	cancel context.CancelFunc
@@ -66,6 +71,7 @@ func NewNode(cfg Config) (*Node, error) {
 	n := &Node{
 		cfg:         cfg,
 		events:      make(chan func(*core)),
+		proposals:   make(chan *proposal, cfg.MaxProposalBatch),
 		stopCh:      make(chan struct{}),
 		done:        make(chan struct{}),
 		ctx:         ctx,
@@ -112,18 +118,72 @@ func (n *Node) Stop() error {
 // entry was appended locally: it is committed when (and if) an ApplyMsg
 // with the same Index AND Term arrives. A different Term at that Index
 // means another leader's entry won and this proposal was lost.
+//
+// Concurrent proposals are group-committed: the leader appends every
+// proposal queued behind the one in progress with a single fsync (see
+// Config.MaxProposalBatch). Each still gets its own index.
 func (n *Node) Propose(ctx context.Context, cmd []byte) (uint64, uint64, error) {
-	// Locals, not named results: on error the loop may still write these
-	// (see do), so the error path must neither read nor assign them.
-	var idx, trm uint64
-	var ok bool
-	if err := n.do(ctx, func(c *core) { idx, trm, ok = c.propose(cmd) }); err != nil {
-		return 0, 0, err
+	// Copied now: if ctx expires while p is queued, the loop may still
+	// append it after we return, and the caller may reuse cmd by then.
+	p := &proposal{cmd: cloneBytes(cmd), done: make(chan struct{})}
+	select {
+	case n.proposals <- p:
+	case <-ctx.Done():
+		return 0, 0, ctx.Err()
+	case <-n.done:
+		return 0, 0, ErrStopped
 	}
-	if !ok {
+	// p's result fields may be read only after done is closed (the loop
+	// writes them first); on the error paths below they are not read.
+	select {
+	case <-p.done:
+	case <-ctx.Done():
+		return 0, 0, ctx.Err()
+	case <-n.done:
+		return 0, 0, ErrStopped
+	}
+	if !p.ok {
 		return 0, 0, ErrNotLeader
 	}
-	return idx, trm, nil
+	return p.index, p.term, nil
+}
+
+// proposal is one queued Propose call. The loop sets index, term and ok,
+// then closes done.
+type proposal struct {
+	cmd         []byte
+	done        chan struct{}
+	index, term uint64
+	ok          bool
+}
+
+// proposeQueued appends p and every proposal already queued behind it (up
+// to MaxProposalBatch) as one batch, then completes them all. Runs on the
+// loop.
+func (n *Node) proposeQueued(c *core, p *proposal) {
+	batch := n.batch[:0]
+	batch = append(batch, p)
+drain:
+	for len(batch) < n.cfg.MaxProposalBatch {
+		select {
+		case q := <-n.proposals:
+			batch = append(batch, q)
+		default:
+			break drain
+		}
+	}
+	cmds := n.cmds[:0]
+	for _, q := range batch {
+		cmds = append(cmds, q.cmd)
+	}
+	first, term, ok := c.proposeBatch(cmds) // durable when it returns
+	for i, q := range batch {
+		q.index, q.term, q.ok = first+uint64(i), term, ok
+		close(q.done)
+	}
+	clear(batch) // drop references so finished proposals can be collected
+	clear(cmds)
+	n.batch, n.cmds = batch, cmds
 }
 
 // Status returns a snapshot of the node's Raft state.
@@ -216,6 +276,9 @@ func (n *Node) run(c *core) {
 		case ev := <-n.events:
 			c.now = clock.Now()
 			ev(c)
+		case p := <-n.proposals:
+			c.now = clock.Now()
+			n.proposeQueued(c, p)
 		case <-timer.C():
 			c.now = clock.Now()
 			c.tick()

@@ -9,12 +9,12 @@ No `hashicorp/raft`, no `etcd/raft`: every rule of the
 [extended Raft paper](https://raft.github.io/raft.pdf)'s Figure 2 maps to a line
 of code, and the code cites the rule.
 
-> **Status: Phase 2 of 8 complete — leader election and log replication.**
+> **Status: Phase 3 of 8 complete — election, replication and durability.**
 > A leader replicates entries, commits them under the Figure 8 rule, and
-> delivers them in order on every node's apply channel. Lagging or crashed
-> followers catch up, and uncommitted entries from a deposed leader are
-> overwritten. Durable storage (a WAL) lands in Phase 3; until then nodes
-> use in-memory storage. See the [roadmap](#roadmap).
+> delivers them in order on every node's apply channel. Term, vote and log
+> live in a checksummed write-ahead log that is fsynced before any RPC
+> reply; a node crashed at any point (even mid-write) restarts from disk
+> without losing an acknowledged write. See the [roadmap](#roadmap).
 
 ---
 
@@ -150,6 +150,45 @@ Raft is tested at two levels:
 2. **Integration tests** (`raft/node_test.go`). Real `Node` goroutines, the
    real clock, and the in-memory network below.
 
+### Durability
+
+`storage/` is a write-ahead log of CRC-32C-framed records plus an atomically
+replaced snapshot file; [`storage/doc.go`](storage/doc.go) explains the
+format, the recovery rule, and **why each Figure 2 field must be persistent**
+(and what breaks if `votedFor` is not fsynced). The tests:
+
+| Test | What it shows |
+|---|---|
+| `storage.TestRandomCrashesNeverLoseAcknowledgedWrites` | Random calls with crashes injected mid-write (torn, zero-padded, or complete-but-unacknowledged frames), at failed fsyncs, at every step of `SaveSnapshot`, and during recovery itself. After each recovery the state is exactly the last acknowledged one (or that plus the interrupted call, if its frame landed whole). |
+| `storage.TestTornTailWriteIsRecovered` | A torn final write, cut at every byte or zero-filled, is detected, truncated away on disk, and the store keeps working. |
+| `storage.TestMidLogCorruptionIsReported` | Damage *before* an intact frame is not a torn write, so `Open` refuses with `ErrCorrupt` instead of cutting off acknowledged data. |
+| `storage.TestClusterCrashRestartNeverLosesCommittedEntries` | A 3-node cluster on real WAL stores under load; nodes are killed mid-write or abruptly and restarted from disk. Every command ever applied is, at the end, applied at the same index on every node and present in every WAL. |
+| `raft.TestLostVoteElectsTwoLeadersInOneTerm` | Losing `votedFor` across a crash elects two leaders in one term, which then commit different commands at the same `(index, term)`. |
+| `raft.TestProposalsAreGroupCommitted` | 64 concurrent proposals need 2 `AppendLog` calls, not 64; `MaxProposalBatch=1` turns batching off. |
+
+#### Group commit: before and after
+
+Every `Storage` call costs one fsync, whatever its size, so throughput is
+set by entries per fsync. The leader therefore appends all proposals that
+queued up during the previous fsync with one `AppendLog`
+(`Config.MaxProposalBatch`, default 256). Measured with
+`go test -run '^$' -bench . -benchtime 2000x ./storage/` (i5-13420H,
+128-byte entries, ext4 under WSL2, median of 3):
+
+| Benchmark | Setting | Throughput | Per entry |
+|---|---|---|---|
+| `WALAppend` | 1 entry / fsync | 699 entries/s | 1.43 ms |
+| | 8 entries / fsync | 5,648 entries/s | 177 µs |
+| | 64 entries / fsync | 38,244 entries/s | 26 µs |
+| | 256 entries / fsync | 152,024 entries/s | 6.6 µs |
+| `ClusterCommit` (3 nodes, 64 clients) | `MaxProposalBatch=1` (before) | 368 commits/s | 2.72 ms |
+| | `MaxProposalBatch=256` (after) | 4,128 commits/s | 242 µs |
+
+Group commit gives the cluster about **11×** more commits per second.
+Batching also removes one AppendEntries per follower and one event-loop
+round trip for each proposal: on tmpfs, where fsync is free, the gain is
+still about 13×.
+
 ### The in-memory network
 
 Integration tests run on **`transport/inmem`**, a simulated network that
@@ -235,8 +274,8 @@ chunks.
 | 0 | Module layout, contracts, protobuf, in-memory network, CI | — | ✅ done |
 | 1 | Leader election: terms, `RequestVote`, randomized timeouts, heartbeats, PreVote | §5.2, §5.4.1, thesis §9.6 | ✅ done |
 | 2 | Log replication: `AppendEntries`, consistency check, current-term commit rule, fast backtracking | §5.3, §5.4.2, Fig. 8 | ✅ done |
-| 3 | Write-ahead log persistence; crash/restart tests | Fig. 2 | ⏳ next |
-| 4 | Snapshots and `InstallSnapshot` | §7, Fig. 13 | |
+| 3 | Write-ahead log persistence, torn-write recovery, group commit; crash/restart tests | Fig. 2 | ✅ done |
+| 4 | Snapshots and `InstallSnapshot` | §7, Fig. 13 | ⏳ next |
 | 5 | KV state machine, client sessions, linearizable reads (ReadIndex), Porcupine checks | §8 | |
 | 6 | gRPC transport, KV server, Go client with leader redirect | — | |
 | 7 | Chaos harness, Prometheus metrics, load generator, Docker Compose cluster | — | |

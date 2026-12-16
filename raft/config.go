@@ -36,6 +36,13 @@ type Config struct {
 	MaxEntriesPerAppend int
 	// ApplyBuffer is the apply channel's buffer size. Zero means 128.
 	ApplyBuffer int
+	// MaxProposalBatch caps how many queued proposals the leader appends
+	// with one Storage.AppendLog call: group commit. Proposals that arrive
+	// while the event loop is busy (typically in an fsync) wait in a queue
+	// of this size, and the next loop iteration takes them all, paying for
+	// one fsync and one AppendEntries per follower instead of one each.
+	// Zero means 256; 1 disables batching.
+	MaxProposalBatch int
 
 	Clock     Clock
 	Rand      Rand
@@ -94,6 +101,9 @@ func (c *Config) Validate() error {
 	if c.ApplyBuffer < 0 {
 		add("ApplyBuffer must be >= 0, got %d", c.ApplyBuffer)
 	}
+	if c.MaxProposalBatch < 0 {
+		add("MaxProposalBatch must be >= 0, got %d", c.MaxProposalBatch)
+	}
 
 	if c.Clock == nil {
 		add("Clock must be set")
@@ -120,6 +130,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.ApplyBuffer == 0 {
 		c.ApplyBuffer = 128
+	}
+	if c.MaxProposalBatch == 0 {
+		c.MaxProposalBatch = 256
 	}
 	return c
 }
