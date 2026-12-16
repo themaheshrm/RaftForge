@@ -2,6 +2,7 @@ package raft
 
 import (
 	"container/heap"
+	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -40,6 +41,12 @@ type sim struct {
 	applied    map[NodeID][]ApplyMsg // per incarnation (reset on restart)
 	lastCommit map[NodeID]uint64     // per incarnation
 	events     int
+
+	// Snapshots: every node compacts once it has applied snapEvery
+	// entries past its snapshot (0 = never). installs counts snapshots
+	// received over InstallSnapshot, per node.
+	snapEvery int
+	installs  map[NodeID]int
 }
 
 type election struct {
@@ -59,6 +66,8 @@ type simOpts struct {
 	maxDelay time.Duration
 
 	maxEntries int // MaxEntriesPerAppend (0 = default)
+	snapEvery  int // snapshot after this many applied entries (0 = never)
+	chunkSize  int // SnapshotChunkSize (0 = default)
 }
 
 func defaultSimOpts(n int, seed uint64) simOpts {
@@ -77,6 +86,7 @@ func newSim(t testing.TB, o simOpts) *sim {
 		minDelay: o.minDelay, maxDelay: o.maxDelay,
 		leaderOf: map[uint64]NodeID{}, lastTerm: map[NodeID]uint64{},
 		committed: map[uint64]uint64{}, applied: map[NodeID][]ApplyMsg{}, lastCommit: map[NodeID]uint64{},
+		snapEvery: o.snapEvery, installs: map[NodeID]int{},
 	}
 	for i := range o.n {
 		s.ids = append(s.ids, NodeID(fmt.Sprintf("n%d", i+1)))
@@ -96,6 +106,7 @@ func newSim(t testing.TB, o simOpts) *sim {
 		if o.maxEntries > 0 {
 			cfg.MaxEntriesPerAppend = o.maxEntries
 		}
+		cfg.SnapshotChunkSize = o.chunkSize
 		*cfg = cfg.withDefaults()
 		s.cfgs[id] = cfg
 		s.stores[id] = cfg.Storage.(*MemoryStorage)
@@ -110,9 +121,13 @@ func (s *sim) start(id NodeID) {
 		s.t.Fatal(err)
 	}
 	s.cores[id] = newCore(s.cfgs[id], st, s.now)
-	// Volatile state starts over: a new incarnation re-applies from scratch.
+	// Volatile state starts over: a new incarnation re-applies from scratch
+	// (beginning with its snapshot, if it has one).
 	s.applied[id] = nil
 	s.lastCommit[id] = 0
+	for _, a := range s.cores[id].takeApplies() {
+		s.recordApply(id, a)
+	}
 }
 
 // crash stops id; its persistent state survives in its MemoryStorage.
@@ -152,6 +167,7 @@ type simEvent struct {
 	// reply leg: exactly one set
 	rvReply *RequestVoteReply
 	aeReply *AppendEntriesReply
+	isReply *InstallSnapshotReply
 }
 
 type simQueue []*simEvent
@@ -243,6 +259,13 @@ func (s *sim) deliver(e *simEvent) {
 		s.observe(e.to, func() { c.handleRequestVoteReply(e.from, e.req.rv, e.rvReply) })
 	case e.aeReply != nil:
 		s.observe(e.to, func() { c.handleAppendEntriesReply(e.from, e.req.ae, e.aeReply) })
+	case e.isReply != nil:
+		s.observe(e.to, func() { c.handleInstallSnapshotReply(e.from, e.req.is, e.isReply) })
+	case e.req.is != nil:
+		s.observe(e.to, func() {
+			r := c.handleInstallSnapshot(e.req.is.Clone())
+			s.enqueue(&simEvent{from: e.to, to: e.from, req: e.req, isReply: r})
+		})
 	case e.req.rv != nil:
 		s.observe(e.to, func() {
 			r := c.handleRequestVote(e.req.rv.Clone())
@@ -270,7 +293,16 @@ func (s *sim) observe(id NodeID, f func()) {
 	s.checkInvariants(id)
 	s.recordCommits(id)
 	for _, a := range c.takeApplies() {
+		if a.Kind == ApplySnapshot {
+			s.installs[id]++
+		}
 		s.recordApply(id, a)
+	}
+	if s.snapEvery > 0 && c.lastApplied >= c.snapIndex+uint64(s.snapEvery) {
+		// The "state machine" is the applied list; snapshot exactly it.
+		if err := c.takeSnapshot(c.lastApplied, encodeApplied(s.applied[id], c.lastApplied)); err != nil {
+			s.t.Fatal(err)
+		}
 	}
 	s.events++
 	if s.events%64 == 0 {
@@ -299,6 +331,24 @@ func (s *sim) recordCommits(id NodeID) {
 
 func (s *sim) recordApply(id NodeID, a ApplyMsg) {
 	prev := s.applied[id]
+	if a.Kind == ApplySnapshot {
+		// The snapshot replaces the state: it must be exactly the committed
+		// commands up to its index, and must not move backwards.
+		if n := len(prev); n > 0 && a.Index < prev[n-1].Index {
+			s.t.Fatalf("%s installed snapshot %d after applying %d", id, a.Index, prev[n-1].Index)
+		}
+		restored, upTo := decodeApplied(s.t, a.Snapshot)
+		if upTo != a.Index {
+			s.t.Fatalf("%s: snapshot at %d claims state up to %d", id, a.Index, upTo)
+		}
+		for _, m := range restored {
+			if term, ok := s.committed[m.Index]; !ok || term != m.Term {
+				s.t.Fatalf("%s: snapshot holds (%d, term %d), not the committed entry (term %d, known=%v)", id, m.Index, m.Term, term, ok)
+			}
+		}
+		s.applied[id] = restored
+		return
+	}
 	if n := len(prev); n > 0 && a.Index <= prev[n-1].Index {
 		s.t.Fatalf("%s applied index %d after %d", id, a.Index, prev[n-1].Index)
 	}
@@ -495,4 +545,42 @@ func maxTime(a, b time.Time) time.Time {
 
 func without(ids []NodeID, drop ...NodeID) []NodeID {
 	return slices.DeleteFunc(slices.Clone(ids), func(id NodeID) bool { return slices.Contains(drop, id) })
+}
+
+// encodeApplied serializes a simulated state machine: the commands it has
+// applied, and the index its state is as of.
+func encodeApplied(applied []ApplyMsg, upTo uint64) []byte {
+	b := binary.AppendUvarint(nil, upTo)
+	b = binary.AppendUvarint(b, uint64(len(applied)))
+	for _, a := range applied {
+		b = binary.AppendUvarint(b, a.Index)
+		b = binary.AppendUvarint(b, a.Term)
+		b = binary.AppendUvarint(b, uint64(len(a.Command)))
+		b = append(b, a.Command...)
+	}
+	return b
+}
+
+func decodeApplied(t testing.TB, b []byte) ([]ApplyMsg, uint64) {
+	t.Helper()
+	next := func() uint64 {
+		v, n := binary.Uvarint(b)
+		if n <= 0 {
+			t.Fatalf("corrupt simulated snapshot")
+		}
+		b = b[n:]
+		return v
+	}
+	upTo := next()
+	out := make([]ApplyMsg, next())
+	for i := range out {
+		out[i] = ApplyMsg{Kind: ApplyCommand, Index: next(), Term: next()}
+		n := next()
+		out[i].Command = append([]byte(nil), b[:n]...)
+		b = b[n:]
+	}
+	if len(b) != 0 {
+		t.Fatalf("simulated snapshot has %d trailing bytes", len(b))
+	}
+	return out, upTo
 }

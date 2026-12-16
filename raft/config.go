@@ -57,6 +57,11 @@ type Config struct {
 	// expired in real time and serves stale reads. ReadIndex makes no
 	// timing assumption at all. Every node must use the same setting.
 	LeaseReads bool
+
+	// SnapshotChunkSize is the most snapshot bytes per InstallSnapshot RPC.
+	// Zero means 64 KiB.
+	SnapshotChunkSize int
+
 	// MaxClockDrift is the assumed bound on relative clock-rate error
 	// between any two servers, as a fraction (0.1 = 10%). Zero means 0.1.
 	// The lease is ElectionTimeoutMin * (1-MaxClockDrift)/(1+MaxClockDrift).
@@ -122,6 +127,9 @@ func (c *Config) Validate() error {
 	if c.MaxClockDrift < 0 || c.MaxClockDrift >= 1 {
 		add("MaxClockDrift must be in [0, 1), got %v", c.MaxClockDrift)
 	}
+	if c.SnapshotChunkSize < 0 {
+		add("SnapshotChunkSize must be >= 0, got %d", c.SnapshotChunkSize)
+	}
 	if c.MaxProposalBatch < 0 {
 		add("MaxProposalBatch must be >= 0, got %d", c.MaxProposalBatch)
 	}
@@ -154,6 +162,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxProposalBatch == 0 {
 		c.MaxProposalBatch = 256
+	}
+	if c.SnapshotChunkSize == 0 {
+		c.SnapshotChunkSize = 64 << 10
 	}
 	if c.MaxClockDrift == 0 {
 		c.MaxClockDrift = 0.1

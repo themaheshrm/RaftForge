@@ -55,6 +55,8 @@ type kvCluster struct {
 
 	reads  server.ReadMode // for every server
 	leases bool            // raft.Config.LeaseReads
+	snap   int64           // server.Config.SnapshotBytes
+	chunk  int             // raft.Config.SnapshotChunkSize
 
 	mu     sync.Mutex
 	nodes  map[raft.NodeID]*kvNode // nil = down
@@ -97,12 +99,13 @@ func (c *kvCluster) start(id raft.NodeID) {
 		Raft: raft.Config{
 			ID: id, Peers: c.ids,
 			ElectionTimeoutMin: electMin, ElectionTimeoutMax: electMax, HeartbeatInterval: heartbeat,
-			PreVote: true, LeaseReads: c.leases,
+			PreVote: true, LeaseReads: c.leases, SnapshotChunkSize: c.chunk,
 			Clock: raft.RealClock(), Rand: rand.New(rand.NewPCG(seed, 3)),
 			Transport: c.net.Endpoint(id), Storage: c.stores[id],
 		},
 		ProposeTimeout: 500 * time.Millisecond,
 		Reads:          c.reads,
+		SnapshotBytes:  c.snap,
 	})
 	if err != nil {
 		c.t.Fatal(err)

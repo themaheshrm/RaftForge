@@ -39,6 +39,7 @@ type message struct {
 	to NodeID
 	rv *RequestVoteArgs
 	ae *AppendEntriesArgs
+	is *InstallSnapshotArgs
 }
 
 // fatalError wraps a Storage failure. The core panics with it so that no
@@ -71,6 +72,16 @@ type core struct {
 	log       []LogEntry
 	snapIndex uint64 // LastIncludedIndex of the snapshot (0 if none)
 	snapTerm  uint64
+	snapData  []byte // the snapshot itself, for followers that need it
+	logBytes  uint64 // approximate memory held by log (entrySize)
+
+	// Snapshot transfer (snapshot.go): per follower on a leader, and the
+	// one being received on a follower.
+	snapSend map[NodeID]*snapTransfer
+	incoming *incomingSnap
+	// Flow control (leader): when the outstanding AppendEntries or
+	// snapshot chunk to each follower was sent; zero if none.
+	outstanding map[NodeID]time.Time
 
 	// Fig2 "Volatile state on all servers".
 	commitIndex uint64 // highest log entry known to be committed
@@ -121,10 +132,15 @@ func newCore(cfg *Config, st PersistentState, now time.Time) *core {
 		role:        Follower, // Fig2/Followers: servers start as followers (§5.2)
 		now:         now,
 	}
-	if st.Snapshot != nil {
-		c.snapIndex, c.snapTerm = st.Snapshot.LastIncludedIndex, st.Snapshot.LastIncludedTerm
+	for _, e := range c.log {
+		c.logBytes += entrySize(e)
+	}
+	if s := st.Snapshot; s != nil {
+		c.snapIndex, c.snapTerm, c.snapData = s.LastIncludedIndex, s.LastIncludedTerm, s.Data
 		// Everything in the snapshot is committed and applied by definition.
 		c.commitIndex, c.lastApplied = c.snapIndex, c.snapIndex
+		// ApplyMsg rule 3: a new apply channel starts with the snapshot.
+		c.applies = append(c.applies, ApplyMsg{Kind: ApplySnapshot, Index: s.LastIncludedIndex, Term: s.LastIncludedTerm, Snapshot: cloneBytes(s.Data)})
 	}
 	if cfg.LeaseReads {
 		// We may have acked a leader just before crashing: refuse votes
@@ -196,6 +212,7 @@ func (c *core) becomeFollower(leader NodeID) {
 	c.nextIndex, c.matchIndex = nil, nil
 	if wasLeader {
 		c.dropReads()
+		c.snapSend, c.outstanding = nil, nil // a deposed leader sends nothing more
 		// Leaders run no election timer; arm one now. For (pre-)candidates
 		// the running timer is kept: Fig2/Followers.2 resets it only on
 		// AppendEntries from the leader or on granting a vote.
@@ -265,6 +282,8 @@ func (c *core) becomeLeader() {
 	c.nextIndex = make(map[NodeID]uint64, len(c.peers))
 	c.matchIndex = make(map[NodeID]uint64, len(c.peers))
 	c.ackedRound = make(map[NodeID]uint64, len(c.peers))
+	c.snapSend = map[NodeID]*snapTransfer{}
+	c.outstanding = make(map[NodeID]time.Time, len(c.peers))
 	for _, p := range c.peers {
 		c.nextIndex[p] = c.lastIndex() + 1
 		c.matchIndex[p] = 0
@@ -508,25 +527,50 @@ func (c *core) handleAppendEntries(args *AppendEntriesArgs) *AppendEntriesReply 
 // ---- AppendEntries: leader side ---------------------------------------------------
 
 // broadcastAppend sends AppendEntries to every peer: entries from its
-// nextIndex if it is behind, an empty heartbeat otherwise.
+// nextIndex if it is behind, an empty heartbeat otherwise. It always sends,
+// whatever is outstanding: heartbeats keep followers' timers reset, carry
+// read rounds, and retransmit whatever was lost.
 func (c *core) broadcastAppend() {
 	c.startRound()
 	for _, p := range c.peers {
-		c.sendAppend(p)
+		c.forceAppend(p)
 	}
 	c.heartbeatDeadline = c.now.Add(c.cfg.HeartbeatInterval)
 }
 
+// sendAppend sends `to` what it needs next, unless a message to it is
+// still outstanding: then the entries go out when its reply arrives
+// (handleAppendEntriesReply calls back here), batched with whatever else
+// was proposed meanwhile. Without this window, every proposal and every
+// reply under load spawns another RPC that carries the same entries again,
+// replies queue up faster than the leader drains them, and replication
+// collapses. An outstanding message is presumed lost after RPCTimeout.
+func (c *core) sendAppend(to NodeID) {
+	if at, ok := c.outstanding[to]; ok && c.now.Before(at.Add(c.cfg.RPCTimeout)) {
+		return
+	}
+	c.forceAppend(to)
+}
+
+// replied marks the outstanding message to `from` as answered.
+func (c *core) replied(from NodeID) { delete(c.outstanding, from) }
+
 // sendAppend implements Fig2/Leaders.3: "If last log index ≥ nextIndex for
 // a follower: send AppendEntries RPC with log entries starting at nextIndex".
-func (c *core) sendAppend(to NodeID) {
+func (c *core) forceAppend(to NodeID) {
+	if c.outstanding == nil {
+		c.outstanding = map[NodeID]time.Time{}
+	}
+	c.outstanding[to] = c.now
 	next := c.nextIndex[to]
 	prev := next - 1
 	if prev < c.snapIndex {
-		// The entries this follower needs were compacted: it needs
-		// InstallSnapshot (Phase 4). Unreachable until snapshots exist.
-		panic(fmt.Sprintf("raft: %s needs entries before snapshot index %d (InstallSnapshot not implemented)", to, c.snapIndex))
+		// The entries this follower needs were compacted (§7): send the
+		// snapshot instead.
+		c.sendSnapshot(to)
+		return
 	}
+	delete(c.snapSend, to) // caught up by entries (e.g. after a reset)
 	end := min(c.lastIndex(), prev+uint64(c.cfg.MaxEntriesPerAppend))
 	c.send(message{to: to, ae: &AppendEntriesArgs{
 		Term:         c.currentTerm,
@@ -551,6 +595,7 @@ func (c *core) handleAppendEntriesReply(from NodeID, args *AppendEntriesArgs, re
 	// Any reply in our term, success or not, shows `from` still accepted
 	// us as leader when it handled a message sent in args.round.
 	c.ackRound(from, args.round)
+	c.replied(from)
 
 	if reply.Success {
 		// Fig2/Leaders.3: "If successful: update nextIndex and matchIndex for
@@ -641,84 +686,7 @@ func (c *core) setCommitIndex(n uint64) {
 	c.checkReads() // reads may have been waiting for a current-term commit
 }
 
-// ---- InstallSnapshot (term rules only until Phase 4) ------------------------
-
-func (c *core) handleInstallSnapshot(args *InstallSnapshotArgs) *InstallSnapshotReply {
-	c.maybeStepDown(args.Term) // Fig2/AllServers.2
-	// Fig13/InstallSnapshot.1: "Reply immediately if term < currentTerm".
-	// Rules 2–8 arrive in Phase 4; leaders do not send snapshots before then.
-	return &InstallSnapshotReply{Term: c.currentTerm}
-}
-
 // ---- log helpers ------------------------------------------------------------
-
-func (c *core) lastIndex() uint64 { return c.snapIndex + uint64(len(c.log)) }
-
-func (c *core) lastLog() (index, term uint64) {
-	i := c.lastIndex()
-	return i, c.termAt(i)
-}
-
-// termAt returns the term of entry i, which must be in [snapIndex, lastIndex].
-func (c *core) termAt(i uint64) uint64 {
-	if i == c.snapIndex {
-		return c.snapTerm
-	}
-	return c.entry(i).Term
-}
-
-// entry returns entry i, which must be in (snapIndex, lastIndex].
-func (c *core) entry(i uint64) LogEntry {
-	if i <= c.snapIndex || i > c.lastIndex() {
-		panic(fmt.Sprintf("raft: %s: entry %d outside (%d, %d]", c.id, i, c.snapIndex, c.lastIndex()))
-	}
-	return c.log[i-c.snapIndex-1]
-}
-
-// slice returns entries [from, to] (inclusive), sharing c.log's memory.
-func (c *core) slice(from, to uint64) []LogEntry {
-	if from > to {
-		return nil
-	}
-	return c.log[from-c.snapIndex-1 : to-c.snapIndex]
-}
-
-func (c *core) lastIndexOfTerm(term uint64) (uint64, bool) {
-	for i := c.lastIndex(); i > c.snapIndex; i-- {
-		switch t := c.termAt(i); {
-		case t == term:
-			return i, true
-		case t < term:
-			return 0, false
-		}
-	}
-	return 0, false
-}
-
-// appendLocal appends entries to the log, durably first.
-func (c *core) appendLocal(entries ...LogEntry) {
-	if len(entries) == 0 {
-		return
-	}
-	if err := c.store.AppendLog(entries); err != nil {
-		panic(fatalError{err})
-	}
-	c.log = append(c.log, entries...)
-}
-
-// truncateFrom deletes entries with Index >= from, durably first.
-func (c *core) truncateFrom(from uint64) {
-	if from <= c.commitIndex {
-		// Leader Completeness (§5.4) guarantees a leader's log contains every
-		// committed entry, so a conflict can never reach one. If it does,
-		// safety is already lost: stop rather than un-commit.
-		panic(fmt.Sprintf("raft: %s asked to truncate committed entry %d (commitIndex %d)", c.id, from, c.commitIndex))
-	}
-	if err := c.store.TruncateLog(from); err != nil {
-		panic(fatalError{err})
-	}
-	c.log = c.log[:from-c.snapIndex-1]
-}
 
 // ---- misc ---------------------------------------------------------------
 
@@ -758,11 +726,16 @@ type Status struct {
 	LastIndex   uint64
 	CommitIndex uint64
 	LastApplied uint64
+	// Snapshot and log size, for observability and memory tests.
+	SnapshotIndex uint64
+	LogEntries    int
+	LogBytes      uint64
 }
 
 func (c *core) status() Status {
 	return Status{
 		ID: c.id, Role: c.role, Term: c.currentTerm, Leader: c.leader, VotedFor: c.votedFor,
 		LastIndex: c.lastIndex(), CommitIndex: c.commitIndex, LastApplied: c.lastApplied,
+		SnapshotIndex: c.snapIndex, LogEntries: len(c.log), LogBytes: c.logBytes,
 	}
 }

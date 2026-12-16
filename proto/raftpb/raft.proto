@@ -10,9 +10,10 @@ option go_package = "github.com/themaheshrm/RaftForge/proto/raftpb";
 service Raft {
   rpc RequestVote(RequestVoteRequest) returns (RequestVoteResponse);
   rpc AppendEntries(AppendEntriesRequest) returns (AppendEntriesResponse);
-  // Client-streamed chunks (Figure 13 offset/done). The receiver reassembles
-  // the snapshot before handing a complete raft.InstallSnapshotArgs to Raft.
-  rpc InstallSnapshot(stream InstallSnapshotChunk) returns (InstallSnapshotResponse);
+  // One chunk per call (Figure 13 offset/done). Raft itself chunks the
+  // snapshot and reassembles it, and each reply tells the leader which
+  // offset to send next, so lost and duplicated chunks self-correct.
+  rpc InstallSnapshot(InstallSnapshotChunk) returns (InstallSnapshotResponse);
 }
 
 enum EntryType {
@@ -71,4 +72,6 @@ message InstallSnapshotChunk {
 
 message InstallSnapshotResponse {
   uint64 term = 1;
+  uint64 next_offset = 2; // next byte the follower expects (0: start over)
+  bool installed = 3;     // follower now holds the snapshot's state
 }
