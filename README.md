@@ -9,12 +9,12 @@ No `hashicorp/raft`, no `etcd/raft`: every rule of the
 [extended Raft paper](https://raft.github.io/raft.pdf)'s Figure 2 maps to a line
 of code, and the code cites the rule.
 
-> **Status: Phase 3 of 8 complete — election, replication and durability.**
-> A leader replicates entries, commits them under the Figure 8 rule, and
-> delivers them in order on every node's apply channel. Term, vote and log
-> live in a checksummed write-ahead log that is fsynced before any RPC
-> reply; a node crashed at any point (even mid-write) restarts from disk
-> without losing an acknowledged write. See the [roadmap](#roadmap).
+> **Status: Phase 4 of 8 complete — a replicated KV store with exactly-once writes.**
+> Raft (election, replication, a checksummed fsynced WAL) drives a KV state
+> machine with Put/Get/Delete/CAS. Client sessions deduplicate retries, a
+> gRPC API answers NOT_LEADER with a leader hint, and the Go client follows
+> hints and retries with backoff. Every write is applied exactly once
+> across leader crashes and lost replies. See the [roadmap](#roadmap).
 
 ---
 
@@ -83,9 +83,9 @@ raft/        consensus core: pure state machine (core), event loop (Node), contr
 transport/   raft.Transport implementations
   inmem/     simulated network for tests: drop, delay, reorder, partition
 storage/     WAL + snapshot store                              (Phase 3)
-kv/          state machine + client session dedup             (Phase 5)
-server/      gRPC KV API wiring                               (Phase 6)
-client/      Go client with leader redirect + retry           (Phase 6)
+kv/          state machine + client session dedup             (Phase 4)
+server/      gRPC KV API wiring                               (Phase 4)
+client/      Go client with leader redirect + retry           (Phase 4)
 chaos/       fault-injection harness                          (Phase 7)
 bench/       load generator                                   (Phase 7)
 proto/       .proto files + generated Go code
@@ -189,6 +189,26 @@ Batching also removes one AppendEntries per follower and one event-loop
 round trip for each proposal: on tmpfs, where fsync is free, the gain is
 still about 13×.
 
+### The KV layer
+
+Each write carries `(client_id, seq)`; the state machine caches the last
+seq and its result per session, so a retried write gets the original
+answer instead of a second application ([`kv/doc.go`](kv/doc.go)). The
+end-to-end tests run real servers and clients over gRPC while a churn loop
+keeps crashing the leader and an interceptor drops 10% of replies *after*
+the write took effect, which is exactly the case where a retry is a
+duplicate:
+
+| Test | What it shows |
+|---|---|
+| `server.TestConcurrentClientsExactlyOnce` | 8 concurrent clients. Every replica applies exactly as many writes as clients issued distinct `(client_id, seq)` pairs, and the shared counter equals the increments clients saw succeed. Hundreds of retries per run are answered from the session cache. |
+| `server.TestCASSequenceUnderLeaderChurn` | A single writer's chain `CAS(i → i+1)` reports success at every step, and 4 contending incrementers set each value 1..N exactly once. |
+| `server.TestFollowerAnswersNotLeaderWithHint` | A follower returns `NOT_LEADER` with the leader's ID and applies nothing. |
+| `kv.Test*` | Dedup returns the cached result, stale and unknown sessions are refused, CAS absent vs. empty, deterministic LRU eviction, snapshots carry sessions. |
+
+With dedup disabled, both churn tests fail: replicas apply more writes
+than clients issued, and a retried chain step reports "failed".
+
 ### The in-memory network
 
 Integration tests run on **`transport/inmem`**, a simulated network that
@@ -275,9 +295,9 @@ chunks.
 | 1 | Leader election: terms, `RequestVote`, randomized timeouts, heartbeats, PreVote | §5.2, §5.4.1, thesis §9.6 | ✅ done |
 | 2 | Log replication: `AppendEntries`, consistency check, current-term commit rule, fast backtracking | §5.3, §5.4.2, Fig. 8 | ✅ done |
 | 3 | Write-ahead log persistence, torn-write recovery, group commit; crash/restart tests | Fig. 2 | ✅ done |
-| 4 | Snapshots and `InstallSnapshot` | §7, Fig. 13 | ⏳ next |
-| 5 | KV state machine, client sessions, linearizable reads (ReadIndex), Porcupine checks | §8 | |
-| 6 | gRPC transport, KV server, Go client with leader redirect | — | |
+| 4 | KV state machine, client sessions (exactly-once), gRPC KV API, Go client with leader redirect and backoff | §8, thesis §6.3 | ✅ done |
+| 5 | Snapshots and `InstallSnapshot` (sessions included) | §7, Fig. 13 | ⏳ next |
+| 6 | gRPC Raft transport, runnable server binary, ReadIndex reads, Porcupine linearizability checks | thesis §6.4 | |
 | 7 | Chaos harness, Prometheus metrics, load generator, Docker Compose cluster | — | |
 | 8 | *(optional)* CheckQuorum, single-server membership changes | §6, thesis §4 | |
 
