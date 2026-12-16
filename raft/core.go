@@ -91,6 +91,16 @@ type core struct {
 
 	out     []message
 	applies []ApplyMsg
+
+	// Linearizable reads (read.go). readRound counts heartbeat rounds;
+	// ackedRound is the latest round each peer acknowledged in this term.
+	readRound  uint64
+	roundSent  [readRingSize]roundStamp
+	ackedRound map[NodeID]uint64
+	reads      []pendingRead
+	readsDone  []readResult
+	leaseUntil time.Time // lease reads: no other leader can exist before this
+	voteFence  time.Time // lease mode: grant no vote before this
 }
 
 func newCore(cfg *Config, st PersistentState, now time.Time) *core {
@@ -116,6 +126,11 @@ func newCore(cfg *Config, st PersistentState, now time.Time) *core {
 		// Everything in the snapshot is committed and applied by definition.
 		c.commitIndex, c.lastApplied = c.snapIndex, c.snapIndex
 	}
+	if cfg.LeaseReads {
+		// We may have acked a leader just before crashing: refuse votes
+		// for a minimum election timeout after boot, as if we just had.
+		c.voteFence = now.Add(cfg.ElectionTimeoutMin)
+	}
 	c.resetElectionTimer()
 	return c
 }
@@ -137,6 +152,7 @@ func (c *core) tick() {
 			// Fig2/Leaders.1: "repeat during idle periods to prevent election timeouts (§5.2)"
 			c.broadcastAppend()
 		}
+		c.expireReads()
 		return
 	}
 	if !c.now.Before(c.electionDeadline) {
@@ -179,6 +195,7 @@ func (c *core) becomeFollower(leader NodeID) {
 	c.votes = nil
 	c.nextIndex, c.matchIndex = nil, nil
 	if wasLeader {
+		c.dropReads()
 		// Leaders run no election timer; arm one now. For (pre-)candidates
 		// the running timer is kept: Fig2/Followers.2 resets it only on
 		// AppendEntries from the leader or on granting a vote.
@@ -247,6 +264,7 @@ func (c *core) becomeLeader() {
 	// index + 1", matchIndex "initialized to 0".
 	c.nextIndex = make(map[NodeID]uint64, len(c.peers))
 	c.matchIndex = make(map[NodeID]uint64, len(c.peers))
+	c.ackedRound = make(map[NodeID]uint64, len(c.peers))
 	for _, p := range c.peers {
 		c.nextIndex[p] = c.lastIndex() + 1
 		c.matchIndex[p] = 0
@@ -296,6 +314,13 @@ func (c *core) proposeBatch(cmds [][]byte) (first, term uint64, ok bool) {
 func (c *core) handleRequestVote(args *RequestVoteArgs) *RequestVoteReply {
 	if args.PreVote {
 		return c.handlePreVote(args)
+	}
+	if args.Term > c.currentTerm && c.voteFenced() {
+		// Lease mode (thesis §4.2.3): we heard from a leader less than a
+		// minimum election timeout ago, so it may hold a read lease.
+		// Neither adopt the term nor vote. Ordinary Raft has no such rule,
+		// which is why leases are opt-in.
+		return &RequestVoteReply{Term: c.currentTerm}
 	}
 	c.maybeStepDown(args.Term) // Fig2/AllServers.2
 
@@ -413,6 +438,7 @@ func (c *core) handleAppendEntries(args *AppendEntriesArgs) *AppendEntriesReply 
 	}
 	c.leader = args.LeaderID
 	c.lastLeaderContact = c.now
+	c.voteFence = c.now.Add(c.cfg.ElectionTimeoutMin)
 	// Fig2/Followers.2: AppendEntries from the current leader resets the
 	// election timer.
 	c.resetElectionTimer()
@@ -484,6 +510,7 @@ func (c *core) handleAppendEntries(args *AppendEntriesArgs) *AppendEntriesReply 
 // broadcastAppend sends AppendEntries to every peer: entries from its
 // nextIndex if it is behind, an empty heartbeat otherwise.
 func (c *core) broadcastAppend() {
+	c.startRound()
 	for _, p := range c.peers {
 		c.sendAppend(p)
 	}
@@ -510,6 +537,7 @@ func (c *core) sendAppend(to NodeID) {
 		// message is read by a sender goroutine after this call returns.
 		Entries:      CloneEntries(c.slice(next, end)),
 		LeaderCommit: c.commitIndex,
+		round:        c.readRound,
 	}})
 }
 
@@ -520,6 +548,9 @@ func (c *core) handleAppendEntriesReply(from NodeID, args *AppendEntriesArgs, re
 	if c.role != Leader || args.Term != c.currentTerm {
 		return // reply to a previous term's leadership
 	}
+	// Any reply in our term, success or not, shows `from` still accepted
+	// us as leader when it handled a message sent in args.round.
+	c.ackRound(from, args.round)
 
 	if reply.Success {
 		// Fig2/Leaders.3: "If successful: update nextIndex and matchIndex for
@@ -607,6 +638,7 @@ func (c *core) setCommitIndex(n uint64) {
 			Kind: ApplyCommand, Index: e.Index, Term: e.Term, Command: cloneBytes(e.Data),
 		})
 	}
+	c.checkReads() // reads may have been waiting for a current-term commit
 }
 
 // ---- InstallSnapshot (term rules only until Phase 4) ------------------------

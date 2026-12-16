@@ -44,6 +44,24 @@ type Config struct {
 	// Zero means 256; 1 disables batching.
 	MaxProposalBatch int
 
+	// LeaseReads lets a leader answer ReadIndex without a heartbeat round
+	// while it holds a lease (thesis §6.4.1): after a majority acks a round
+	// sent at time T, no other leader can be elected before
+	// T + ElectionTimeoutMin, because followers refuse to vote that soon
+	// after hearing from a leader (a rule this flag also turns on).
+	//
+	// The lease is measured on the leader's clock and the fence on each
+	// follower's, so it is only safe if clock RATES differ by less than
+	// MaxClockDrift. A leader whose clock runs slow (a VM paused, a host
+	// suspended, NTP slewing badly) keeps "holding" a lease that already
+	// expired in real time and serves stale reads. ReadIndex makes no
+	// timing assumption at all. Every node must use the same setting.
+	LeaseReads bool
+	// MaxClockDrift is the assumed bound on relative clock-rate error
+	// between any two servers, as a fraction (0.1 = 10%). Zero means 0.1.
+	// The lease is ElectionTimeoutMin * (1-MaxClockDrift)/(1+MaxClockDrift).
+	MaxClockDrift float64
+
 	Clock     Clock
 	Rand      Rand
 	Transport Transport
@@ -101,6 +119,9 @@ func (c *Config) Validate() error {
 	if c.ApplyBuffer < 0 {
 		add("ApplyBuffer must be >= 0, got %d", c.ApplyBuffer)
 	}
+	if c.MaxClockDrift < 0 || c.MaxClockDrift >= 1 {
+		add("MaxClockDrift must be in [0, 1), got %v", c.MaxClockDrift)
+	}
 	if c.MaxProposalBatch < 0 {
 		add("MaxProposalBatch must be >= 0, got %d", c.MaxProposalBatch)
 	}
@@ -134,7 +155,20 @@ func (c Config) withDefaults() Config {
 	if c.MaxProposalBatch == 0 {
 		c.MaxProposalBatch = 256
 	}
+	if c.MaxClockDrift == 0 {
+		c.MaxClockDrift = 0.1
+	}
 	return c
+}
+
+// leaseDuration is how long after SENDING a majority-acked round the
+// leader may serve reads without another round. A follower that received
+// that round cannot vote until ElectionTimeoutMin later on its own clock.
+// If its clock runs up to (1+ρ) fast and the leader's up to (1-ρ) slow,
+// the leader must stop at ElectionTimeoutMin·(1-ρ)/(1+ρ) by its own clock.
+func (c *Config) leaseDuration() time.Duration {
+	r := c.MaxClockDrift
+	return time.Duration(float64(c.ElectionTimeoutMin) * (1 - r) / (1 + r))
 }
 
 // randomElectionTimeout draws a timeout in [min, max) (§5.2).

@@ -24,6 +24,7 @@ var (
 // Raft is the part of *raft.Node a Replica uses.
 type Raft interface {
 	Propose(ctx context.Context, cmd []byte) (index, term uint64, err error)
+	ReadIndex(ctx context.Context) (uint64, error)
 	ApplyCh() <-chan raft.ApplyMsg
 }
 
@@ -34,14 +35,15 @@ type Replica struct {
 	node  Raft
 	nonce uint64 // random base; proposals use nonce+counter
 
-	mu      sync.Mutex
-	sm      *StateMachine
-	next    uint64             // proposal counter
-	waiting map[uint64]*waiter // by nonce
-	placed  map[*waiter]struct{}
-	applied uint64 // highest index applied
-	stopped bool
-	done    chan struct{}
+	mu       sync.Mutex
+	sm       *StateMachine
+	next     uint64             // proposal counter
+	waiting  map[uint64]*waiter // by nonce
+	placed   map[*waiter]struct{}
+	applied  uint64        // highest index applied
+	advanced chan struct{} // closed (and replaced) whenever applied grows
+	stopped  bool
+	done     chan struct{}
 }
 
 type waiter struct {
@@ -64,7 +66,7 @@ func NewReplica(node Raft, maxSessions int) *Replica {
 	r := &Replica{
 		node: node, nonce: binary.LittleEndian.Uint64(seed[:]),
 		sm: NewStateMachine(maxSessions), waiting: map[uint64]*waiter{}, placed: map[*waiter]struct{}{},
-		done: make(chan struct{}),
+		done: make(chan struct{}), advanced: make(chan struct{}),
 	}
 	go r.applyLoop()
 	return r
@@ -181,9 +183,56 @@ func (r *Replica) applyLoop() {
 // took its place. Caller holds r.mu.
 func (r *Replica) advance(index uint64) {
 	r.applied = index
+	close(r.advanced)
+	r.advanced = make(chan struct{})
 	for w := range r.placed {
 		if w.index <= index {
 			r.finish(w, outcome{err: ErrRetry})
+		}
+	}
+}
+
+// Read returns key's value linearizably without writing to the log
+// (thesis §6.4): ask Raft for a read index (the leader confirms it still
+// leads), wait until the state machine has applied that index, then read
+// local state. raft.ErrNotLeader, raft.ErrLeadershipLost and
+// raft.ErrReadTimeout mean the read was not served.
+func (r *Replica) Read(ctx context.Context, key string) (Result, error) {
+	idx, err := r.node.ReadIndex(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := r.waitApplied(ctx, idx); err != nil {
+		return Result{}, err
+	}
+	return r.ReadLocal(key), nil
+}
+
+// ReadLocal reads local state as it is now. On anything but a leader that
+// just confirmed a read index, this can be stale; see Read.
+func (r *Replica) ReadLocal(key string) Result {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.sm.Lookup(key)
+	return Result{Status: StatusOK, Found: ok, Value: v}
+}
+
+func (r *Replica) waitApplied(ctx context.Context, idx uint64) error {
+	for {
+		r.mu.Lock()
+		applied, ch, stopped := r.applied, r.advanced, r.stopped
+		r.mu.Unlock()
+		if applied >= idx {
+			return nil
+		}
+		if stopped {
+			return ErrStopped
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-r.done:
 		}
 	}
 }
