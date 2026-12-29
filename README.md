@@ -17,9 +17,10 @@ of code, and the code cites the rule.
 > connection pools, bounded send queues, deadlines and backpressure. The
 > `raftkv` binary runs a node, Docker Compose runs 3- or 5-node clusters,
 > `raftctl` reads, writes and inspects them, and every node exports
-> Prometheus metrics and pprof. A chaos harness runs thousands of
-> fault-injected scenarios and checks every history for linearizability
-> with Porcupine, and it catches each of three deliberately injected bugs.
+> Prometheus metrics and pprof. In its last in-memory run, a chaos harness
+> checked 1,000 fault-injected scenarios for linearizability with Porcupine
+> and found no violations, and it caught each of three deliberately injected
+> bugs.
 > See [chaos testing](#chaos-testing) and the [roadmap](#roadmap).
 
 ---
@@ -34,6 +35,7 @@ of code, and the code cites the rule.
 - [Running a cluster](#running-a-cluster)
 - [Testing](#testing)
 - [Chaos testing](#chaos-testing)
+- [Limitations](#limitations)
 - [The contracts](#the-contracts)
 - [Client API](#client-api)
 - [Roadmap](#roadmap)
@@ -540,30 +542,40 @@ make chaos-bugs                # inject each bug: exits 1 if one is NOT caught
 make chaos-docker              # the same against the compose cluster (needs Docker)
 ```
 
-Last full run (`make chaos SCENARIOS=1000` on a laptop, in-memory backend):
+Last full run: `make chaos SCENARIOS=1000`, **in-memory backend**.
+
+Configuration: seeds 1-1000, 3 s per scenario, 8 clients, 4 keys, 3 or 5
+nodes and PreVote on or off (chosen by the seed), all 13 faults; 12 hardware
+threads, Go 1.27.5, Ubuntu on WSL2.
 
 ```
 backend                     in-memory
 injected bug                none
 scenarios                   1000
-operations                  11076169 (2984 with unknown outcome)
-faults injected             4851
-  kill                      386
-  kill-leader               325
-  restart                   381
-  partition                 407
-  bridge                    430
-  isolate-leader            364
-  latency                   399
-  loss                      392
-  pause                     412
-  clock-skew                427
-  crash-storm               396
-  vote-crash                338
-  figure-8                  194
+operations                  6443424 (3482 with unknown outcome)
+faults injected             4737
+  kill                      381
+  kill-leader               315
+  restart                   373
+  partition                 401
+  bridge                    423
+  isolate-leader            356
+  latency                   388
+  loss                      391
+  pause                     395
+  clock-skew                410
+  crash-storm               406
+  vote-crash                318
+  figure-8                  180
 linearizability violations  0
-wall time                   4m14s
+wall time                   4m20s
 ```
+
+An earlier README reported about 11 million operations for this command.
+The cause of the difference is unknown: scenario count and settings were the
+same.
+
+**Docker backend:** implemented; full validation run pending.
 
 ### How a scenario works
 
@@ -581,11 +593,11 @@ wall time                   4m14s
   nothing.
 - **Model.** `chaos.Model` is a sequential key-value map, partitioned by
   key, so Porcupine checks each key's sub-history on its own.
-- **Seeds.** Scenario *i* uses seed *seed+i*. The seed fixes the cluster
-  size (3 or 5), whether PreVote is on, client timeouts, every client's
-  choice of operations and keys, and every nemesis decision. Goroutine
-  scheduling is not seeded, so a rerun replays the same scenario, not
-  the same interleaving.
+- **Seeds.** Scenario *i* uses seed *seed+i*. Seeds fix the planned random
+  choices; faults that depend on runtime state (e.g. who is leader) and
+  goroutine/network timing are not deterministic, so reruns may differ.
+- **Clean state.** Every key name carries a random run ID, and the Docker
+  backend refuses to start a scenario if one of its keys already exists.
 
 ### Faults
 
@@ -607,8 +619,9 @@ holds it, then reverts it.
 | `figure-8` | Targeted, the scenario of the paper's Figure 8. Isolate leader L1 while it accepts writes it cannot commit. Let L2 win the next term, then isolate it at once. Re-elect L1 and kill it the moment its commit index moves before its own no-op has committed. Then reconnect L2. |
 
 The two targeted faults use cluster state (roles, terms, votes), as Jepsen
-nemeses do. Correct code survives them like any other fault: 0 violations
-in 300 scenarios of each alone, and in the 1000-scenario run above.
+nemeses do. Correct code survives them like any other fault: the
+1000-scenario run above includes 318 `vote-crash` and 180 `figure-8`
+injections, with 0 violations.
 
 ### Injected bugs
 
@@ -620,9 +633,14 @@ history can still be checked.
 
 | Bug (`-bug`) | The one line | Run (`make chaos-bugs`) | Caught |
 |---|---|---|---|
-| `follower-reads` | `Get` served from the local state machine on any node (`server.ReadsFollowerUnsafe`) | every fault | **197 of 200** scenarios |
-| `forget-vote` | `persistState` saves `votedFor = None`, so a restarted node can vote twice in one term | `-faults vote-crash -nodes 3 -prevote off` | **67 of 200** |
-| `commit-old-term` | `advanceCommitIndex` skips the "only entries of the current term" rule (§5.4.2) | `-faults figure-8` | **20 of 200** |
+| `follower-reads` | `Get` served from the local state machine on any node (`server.ReadsFollowerUnsafe`) | every fault | **200 of 200** scenarios |
+| `forget-vote` | `persistState` saves `votedFor = None`, so a restarted node can vote twice in one term | `-faults vote-crash -nodes 3 -prevote off` | **53 of 200** |
+| `commit-old-term` | `advanceCommitIndex` skips the "only entries of the current term" rule (§5.4.2) | `-faults figure-8` | **15 of 200** |
+
+Each bug ran 200 scenarios (seeds 1-200) on the **in-memory backend**, 3 s,
+8 clients, 4 keys. `follower-reads` used every fault, with 3 or 5 nodes and
+PreVote chosen by the seed; `forget-vote` used 3 nodes, PreVote off;
+`commit-old-term` chose nodes and PreVote by the seed.
 
 Every count is a Porcupine violation: a history that no sequential order
 explains. In some of those scenarios a node also failed a safety assertion
@@ -635,17 +653,16 @@ What it takes to catch each bug is part of the result:
   fault exposes them.
 - **A forgotten vote** is harmless unless the voter crashes after voting
   and before it hears from the new leader. That window is a few
-  milliseconds wide. Random faults found it in 0 of 200 scenarios, so
-  `vote-crash` opens it on purpose. With PreVote on, the stale candidate
+  milliseconds wide, so `vote-crash` opens it on purpose. With PreVote on,
+  the stale candidate
   has to pre-vote first, and that moves it into a later term, past the
   forgotten vote. The bug is only exploitable with PreVote off, so the demo
   turns it off. That is itself a finding: PreVote masks this bug.
 - **Committing an old-term entry** needs three leaders in three terms
   with divergent logs, plus a crash between two specific messages: the
-  Figure 8 sequence. Random faults hit it in 0–2 of 200 scenarios;
-  `figure-8` raises that to 10%. In `-bug commit-old-term` runs, followers
-  also take one entry per AppendEntries, so old entries reach a majority
-  before the no-op does.
+  Figure 8 sequence, which `figure-8` drives. In `-bug commit-old-term`
+  runs, followers also take one entry per AppendEntries, so old entries
+  reach a majority before the no-op does.
 
 ### When a scenario fails
 
@@ -653,18 +670,22 @@ A violation leaves `chaos-out/<bug>-seed-<n>/` behind:
 
 | File | Contents |
 |---|---|
-| `README.txt` | Seed, cluster, and the command that reruns this scenario. |
+| `README.txt` | Seed, cluster, and the command that reruns this seed. |
 | `scenario.json` | The full scenario: seed, configuration, every fault with its time and detail, crashed nodes. |
 | `history.json` | Every operation: process, kind, key, values, call and return time. |
 | `linearizability.html` | Porcupine's visualization: the longest prefix of each key's history that linearizes, and the operations no order can explain. |
+
+Seeds fix the planned random choices; faults that depend on runtime state
+(e.g. who is leader) and goroutine/network timing are not deterministic, so
+reruns may differ.
 
 ### Backends
 
 - **In-memory (`-backend inmem`, the default).** Real `raft.Node`s and KV
   servers in one process, on `transport/inmem`, with memory storage that
   loses whatever was not durable on a crash. Clients reach the servers
-  over gRPC (bufconn). Scenarios run in parallel: 1000 scenarios take
-  about four minutes on 12 hardware threads.
+  over gRPC (bufconn). Scenarios run in parallel: 1000 scenarios took
+  4m20s on 12 hardware threads.
 - **Docker (`-backend docker`).** Drives the compose cluster:
   `docker kill` and `docker start`, `docker kill --signal SIGSTOP` and
   `SIGCONT`, and iptables `DROP` rules and `tc netem` run from a
@@ -673,6 +694,13 @@ A violation leaves `chaos-out/<bug>-seed-<n>/` behind:
   than in-memory, and scenarios run one at a time. Injected bugs are
   in-memory only.
 
+
+## Limitations
+
+- Docker scenarios share one long-running cluster (unique key prefixes per
+  scenario), so state accumulates and a failure may depend on earlier
+  scenarios. The harness does not wipe the cluster, and `make chaos-docker`
+  keeps the volumes of earlier runs: run `make down` first for a clean one.
 
 ## The contracts
 
