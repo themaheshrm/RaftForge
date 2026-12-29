@@ -9,15 +9,18 @@ No `hashicorp/raft`, no `etcd/raft`: every rule of the
 [extended Raft paper](https://raft.github.io/raft.pdf)'s Figure 2 maps to a line
 of code, and the code cites the rule.
 
-> **Status: Phase 6 of 8 complete — snapshots and log compaction.**
-> Raft (election, replication, a checksummed fsynced WAL) drives a KV state
-> machine with Put/Get/Delete/CAS and exactly-once writes through client
-> sessions. Reads use ReadIndex: one heartbeat round to a majority, no log
-> entry, and never a stale answer from a deposed leader. The state machine
-> snapshots itself (data and sessions) as the log grows; Raft discards the
-> covered log and brings lagging followers up to date with chunked
-> `InstallSnapshot`, so memory stays flat over any number of operations.
-> See the [roadmap](#roadmap).
+> **Status: Phase 8 of 9 complete — Jepsen-style chaos testing.**
+> Raft (election, replication, a checksummed fsynced WAL, snapshots with
+> chunked `InstallSnapshot`) drives a KV state machine with Put/Get/Delete/CAS,
+> exactly-once writes through client sessions, and ReadIndex reads that never
+> return a stale answer. Nodes talk over a gRPC transport with per-peer
+> connection pools, bounded send queues, deadlines and backpressure. The
+> `raftkv` binary runs a node, Docker Compose runs 3- or 5-node clusters,
+> `raftctl` reads, writes and inspects them, and every node exports
+> Prometheus metrics and pprof. A chaos harness runs thousands of
+> fault-injected scenarios and checks every history for linearizability
+> with Porcupine, and it catches each of three deliberately injected bugs.
+> See [chaos testing](#chaos-testing) and the [roadmap](#roadmap).
 
 ---
 
@@ -28,7 +31,9 @@ of code, and the code cites the rule.
 - [Architecture](#architecture)
 - [Repository layout](#repository-layout)
 - [Getting started](#getting-started)
+- [Running a cluster](#running-a-cluster)
 - [Testing](#testing)
+- [Chaos testing](#chaos-testing)
 - [The contracts](#the-contracts)
 - [Client API](#client-api)
 - [Roadmap](#roadmap)
@@ -85,15 +90,25 @@ exactly once (§8 of the paper, §6.3 of Ongaro's thesis).
 raft/        consensus core: pure state machine (core), event loop (Node), contracts
 transport/   raft.Transport implementations
   inmem/     simulated network for tests: drop, delay, reorder, partition
+  grpc/      production transport: pools, lanes, queues, backpressure (Phase 7)
 storage/     WAL + snapshot store                              (Phase 3)
 kv/          state machine + client session dedup             (Phase 4)
-server/      gRPC KV API wiring                               (Phase 4)
+server/      gRPC KV and Admin API wiring                     (Phase 4, 7)
 client/      Go client with leader redirect + retry           (Phase 4)
-chaos/       fault-injection harness                          (Phase 7)
-bench/       load generator                                   (Phase 7)
+metrics/     Prometheus exporter                              (Phase 7)
+daemon/      assembles a full node: storage, transport, servers (Phase 7)
+cmd/
+  raftkv/    the node binary: flags, env, config file          (Phase 7)
+  raftctl/   CLI: put/get/del, status, leader                  (Phase 7)
+deploy/      docker-compose for 3 and 5 nodes, Prometheus      (Phase 7)
+chaos/       Jepsen-style harness: workload, nemesis, Porcupine (Phase 8)
+skewclock/   a clock whose rate can change (clock-skew fault)  (Phase 8)
+cmd/chaos/   runs chaos scenarios, prints the summary table   (Phase 8)
+bench/       load generator                                   (Phase 9)
 proto/       .proto files + generated Go code
   raftpb/    Raft RPCs
   kvpb/      client-facing KV API
+  adminpb/   operator API (node status)
 ```
 
 ## Getting started
@@ -129,12 +144,140 @@ make ci       # everything CI runs
 | `make race` | `go test -race -count=$(RACE_COUNT) ./...` (default 50) |
 | `make lint` | golangci-lint v2 with the determinism / layering rules |
 | `make vet` / `make fmt` | `go vet` / `go fmt` |
+| `make build` | build `raftkv` and `raftctl` into `./bin` |
+| `make docker` | build the `raftkv:dev` image |
+| `make up3` / `make up5` / `make down` | start a 3- or 5-node cluster in Docker; stop it and delete its volumes |
 | `make proto` | regenerate Go code from `proto/*/*.proto` |
 | `make proto-check` | fail if committed generated code is stale |
 | `make tools` | download pinned `protoc` and `golangci-lint` into `./bin` |
 | `make ci` | `proto-check lint vet race` |
 
 Useful overrides: `make race PKG=./transport/... RACE_COUNT=200`.
+
+## Running a cluster
+
+### With Docker Compose
+
+```sh
+docker compose -f deploy/docker-compose.yml up -d --build     # 3 nodes
+# or deploy/docker-compose.5.yml for 5 nodes (same ports; run one at a time)
+# add --profile monitoring to also run Prometheus on localhost:9090
+
+export RAFTCTL_ENDPOINTS=localhost:7001,localhost:7002,localhost:7003
+go run ./cmd/raftctl put greeting hello
+go run ./cmd/raftctl get greeting           # hello
+go run ./cmd/raftctl status
+go run ./cmd/raftctl leader
+
+docker compose -f deploy/docker-compose.yml kill n1     # try losing a node
+docker compose -f deploy/docker-compose.yml down -v     # stop, delete data
+```
+
+Node `nK` serves gRPC on host port `700K` and HTTP on `900K`. The image
+also contains `raftctl`, so
+`docker compose -f deploy/docker-compose.yml exec n1 raftctl --endpoints n1:7000,n2:7000,n3:7000 status`
+works without Go installed. The image is a static binary on distroless,
+runs as non-root, keeps its WAL in the `/data` volume, and its health check
+is `raftctl status` against itself.
+
+### Without Docker
+
+```sh
+make build
+P=n1=localhost:7001,n2=localhost:7002,n3=localhost:7003
+bin/raftkv --id n1 --peers $P --listen :7001 --http :9001 --data-dir data/n1 &
+bin/raftkv --id n2 --peers $P --listen :7002 --http :9002 --data-dir data/n2 &
+bin/raftkv --id n3 --peers $P --listen :7003 --http :9003 --data-dir data/n3 &
+bin/raftctl --endpoints localhost:7001,localhost:7002,localhost:7003 status
+```
+
+### raftctl
+
+```
+$ raftctl status
+ENDPOINT        ID  ROLE      TERM  LEADER  LAST  COMMIT  APPLIED  SNAPSHOT
+localhost:7001  n1  follower  2     n2      1207  1207    1207     1024
+localhost:7002  n2  leader    2     n2      1207  1207    1207     1024
+localhost:7003  n3  follower  2     n2      1207  1207    1206     1024
+
+$ raftctl leader
+n2 (localhost:7002) term 2, confirmed, 3/3 endpoints agree
+```
+
+| Command | Does |
+|---|---|
+| `put <key> <value>` | Sets a key; a value of `-` reads stdin. |
+| `get <key>` | Prints the value; exits 1 if the key does not exist. |
+| `del <key>` | Deletes a key. |
+| `status` | Every endpoint's ID, role, term, leader, last/commit/applied/snapshot index; exits 1 if any endpoint is unreachable. `--json` for the full Admin status, including the leader's per-follower `match_index`. |
+| `leader` | The leader of the newest term any endpoint knows, and whether it confirmed that itself. A deposed leader that has not noticed yet reports an older term, so it loses. |
+
+Endpoints come from `--endpoints` or `RAFTCTL_ENDPOINTS`, as `host:port` or
+`id=host:port`. raftctl asks each endpoint for its node ID (Admin API), so
+it can follow `NOT_LEADER` hints even when the addresses nodes use among
+themselves (`n1:7000` inside Docker) are not reachable from where it runs.
+Every `put`/`del` opens a new client session (one log entry); use the Go
+`client` package for real workloads.
+
+### Configuration
+
+Every setting can be a flag, a `RAFTKV_*` environment variable, or a key
+in a JSON file given with `--config`. Flags override variables, which
+override the file, which overrides the defaults (`raftkv --help` lists
+them all):
+
+| Flag | Default | |
+|---|---|---|
+| `--id`, `--peers` | — | This node's ID, and every member as `id=host:port,...` (itself included). |
+| `--listen` / `--http` | `:7000` / `:9000` | gRPC (Raft, KV, Admin) and HTTP (metrics, health, pprof) addresses. |
+| `--data-dir` | `data` | WAL and snapshot directory. |
+| `--election-min`, `--election-max`, `--heartbeat` | 150ms, 300ms, 50ms | Raft timers (§9.3). |
+| `--prevote`, `--lease-reads`, `--reads` | true, false, `readindex` | See [Linearizable reads](#linearizable-reads). |
+| `--snapshot-bytes`, `--snapshot-chunk` | 8 MiB, 64 KiB | When to compact, and the `InstallSnapshot` chunk size. |
+| `--peer-conns`, `--peer-queue`, `--peer-workers` | 2, 64, 4 | Transport: connections per peer, queue depth and concurrent RPCs per lane. |
+
+```json
+{
+  "id": "n1",
+  "peers": {"n1": "10.0.0.1:7000", "n2": "10.0.0.2:7000", "n3": "10.0.0.3:7000"},
+  "data_dir": "/var/lib/raftkv",
+  "heartbeat_interval": "50ms"
+}
+```
+
+Unknown keys in the file are an error, not silently ignored. On SIGTERM a
+node stops taking requests, lets in-flight ones finish (up to
+`--shutdown-timeout`), then stops Raft and closes the WAL.
+
+### Metrics, health and pprof
+
+Each node's HTTP port serves:
+
+| Path | |
+|---|---|
+| `/metrics` | Prometheus metrics (below), plus Go runtime and process metrics. |
+| `/healthz` | 200 while the Raft node runs (it stops on a fatal storage error). |
+| `/readyz` | 200 when the node knows a leader for its current term. |
+| `/debug/pprof/` | CPU, heap, goroutine, mutex and block profiles, execution traces. |
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `raft_term` | gauge | Current term. |
+| `raft_role{role}` | gauge | 1 for the current role (`follower`, `precandidate`, `candidate`, `leader`), 0 for the others; also `raft_is_leader`, `raft_has_leader`. |
+| `raft_last_index`, `raft_commit_index`, `raft_applied_index`, `raft_snapshot_index` | gauge | Log positions; applied is the KV state machine's. |
+| `raft_commit_lag_entries` | gauge | `last − commit`: entries in this node's log not yet known to be committed. |
+| `raft_apply_lag_entries` | gauge | `commit − applied`: committed but not yet applied. |
+| `raft_follower_lag_entries{peer}` | gauge | Leader only: `last − matchIndex[peer]`. |
+| `raft_elections_started_total`, `raft_elections_won_total`, `raft_leader_changes_total` | counter | Elections this node started and won; leaders it learned of (one per term). |
+| `raft_rpc_duration_seconds{peer,method,outcome}` | histogram | Outbound Raft RPC latency. `method` splits `Heartbeat` from `AppendEntries` and `PreVote` from `RequestVote`. |
+| `raft_rpc_handle_duration_seconds{method,outcome}` | histogram | Inbound Raft RPC handling time, fsync included. |
+| `raftkv_request_duration_seconds{method,status}` | histogram | Client API latency; `status` is `ok`, `not_leader`, `retry`, `session_expired` or a gRPC code. |
+| `raft_transport_queue_depth{peer,lane}`, `raft_transport_inflight{peer,lane}` | gauge | Send queue occupancy. |
+| `raft_transport_rpcs_total{peer,lane,result}` | counter | `ok`, `failed`, `rejected` (backpressure), `expired` (deadline passed in the queue). |
+
+Raft state is read from `Node.Status()` at scrape time, not pushed from the
+event loop, so `raft/` has no instrumentation code and its determinism
+rules still hold.
 
 ## Testing
 
@@ -303,6 +446,47 @@ snapshot, an off-by-one in the index-to-position helper, keeping a
 conflicting suffix (rule 7), restarting a transfer on every new snapshot,
 or turning compaction off.
 
+### The gRPC transport
+
+`transport/grpc` implements `raft.Transport` over gRPC. Each peer gets a
+pool of connections and two **lanes**, each a bounded queue drained by a
+fixed set of workers ([`transport/grpc/doc.go`](transport/grpc/doc.go)):
+
+| Lane | Carries | Connection |
+|---|---|---|
+| control | `RequestVote` (and pre-votes), heartbeats | its own: connection 0 |
+| data | `AppendEntries` with entries, `InstallSnapshot` chunks | the rest of the pool |
+
+- **Bounded concurrency.** At most `--peer-workers` RPCs per lane are in
+  flight to a peer, and at most `--peer-queue` wait behind them.
+- **Backpressure.** A full queue refuses the RPC at once
+  (`ErrBackpressure`) instead of piling up goroutines and memory behind a
+  dead or slow peer. Raft treats it as a lost message and resends on the
+  next heartbeat.
+- **Deadlines.** The caller's deadline goes to the server (which stops
+  waiting for its event loop once the sender has given up), and an RPC
+  whose deadline passes while queued is dropped unsent.
+- **No head-of-line blocking.** A 64 KiB snapshot chunk never delays a
+  heartbeat, neither in the queue nor in a shared HTTP/2 flow-control
+  window. Without this, a large transfer to a slow follower could stall
+  heartbeats long enough for it to start an election.
+- **Fast reconnects.** 50 ms base backoff capped at 1 s (gRPC's default
+  grows to 2 minutes), plus keepalives for peers that vanish silently.
+
+| Test | What it shows |
+|---|---|
+| `grpctransport.TestFullQueueRefusesImmediately` | With the peer's handler stuck, the lane's worker and queue fill; the next RPC fails with `ErrBackpressure` immediately, and every queued RPC is delivered once the peer recovers. |
+| `grpctransport.TestControlLaneIsNotBlockedByData` | While the data lane is saturated and its handler stuck, 20 heartbeats and 20 votes still go through. |
+| `grpctransport.TestRPCExpiredInQueueIsNeverSent` | An RPC whose deadline passes in the queue returns on time and is never sent. |
+| `grpctransport.TestDeadlinePropagatesToPeer` | The handler sees the caller's deadline (or `DefaultTimeout` if it had none). |
+| `grpctransport.TestReconnectsAfterPeerRestart` | A peer restarted on the same address is reachable again within seconds. |
+| `daemon.TestClusterOverGRPCSurvivesLeaderCrashAndRestart` | Three full nodes (WAL on disk, gRPC everywhere). The leader is stopped mid-workload, the others keep committing, and the old leader restarts from its WAL and catches up through `InstallSnapshot`. |
+| `daemon.TestAdminStatusAndHTTPEndpoints` | Admin status, every metric family above, `/healthz`, `/readyz` and pprof on a live cluster. |
+
+CI also builds the Docker image and runs the 3-node compose cluster:
+a write read back from every node, then the leader killed, a new one
+elected, and the old one restarted.
+
 ### The in-memory network
 
 Integration tests run on **`transport/inmem`**, a simulated network that
@@ -341,6 +525,155 @@ With a `FakeClock`, `clk.WaitForTimers(n)` blocks until `n` timers are pending,
 so a test can wait for "the RPC is sitting in its delay" before calling
 `clk.Advance(d)` — no sleeps, no flakes.
 
+## Chaos testing
+
+Unit and integration tests check the rules one at a time. The chaos harness
+in [`chaos/`](chaos/) checks the guarantee itself. It runs concurrent
+clients against a real cluster while a nemesis breaks things, records
+every operation, and asks [Porcupine](https://github.com/anishathalye/porcupine)
+whether any sequential order of those operations explains what the
+clients saw. This is the method of Jepsen.
+
+```sh
+make chaos SCENARIOS=1000      # correct code, every fault: exits 1 on any violation
+make chaos-bugs                # inject each bug: exits 1 if one is NOT caught
+make chaos-docker              # the same against the compose cluster (needs Docker)
+```
+
+Last full run (`make chaos SCENARIOS=1000` on a laptop, in-memory backend):
+
+```
+backend                     in-memory
+injected bug                none
+scenarios                   1000
+operations                  11076169 (2984 with unknown outcome)
+faults injected             4851
+  kill                      386
+  kill-leader               325
+  restart                   381
+  partition                 407
+  bridge                    430
+  isolate-leader            364
+  latency                   399
+  loss                      392
+  pause                     412
+  clock-skew                427
+  crash-storm               396
+  vote-crash                338
+  figure-8                  194
+linearizability violations  0
+wall time                   4m14s
+```
+
+### How a scenario works
+
+- **Workload.** Eight clients run random operations on four keys (few
+  keys means many conflicts): 50% Get, 25% Put and 25% CompareAndSwap
+  against the last value the client saw. Every written value is unique,
+  so a read names the write it observed. Writes go through the
+  exactly-once client. Reads go to a random node and follow `NOT_LEADER`
+  hints.
+- **History.** Each operation's call and return times are recorded
+  (`chaos.History`). A write whose client gave up (timeout, crashed server)
+  is *pending*: it may take effect at any later point, or never, and the
+  checker tries both. The client then continues as a new logical process,
+  as in Jepsen. A read with no answer is dropped, because it constrains
+  nothing.
+- **Model.** `chaos.Model` is a sequential key-value map, partitioned by
+  key, so Porcupine checks each key's sub-history on its own.
+- **Seeds.** Scenario *i* uses seed *seed+i*. The seed fixes the cluster
+  size (3 or 5), whether PreVote is on, client timeouts, every client's
+  choice of operations and keys, and every nemesis decision. Goroutine
+  scheduling is not seeded, so a rerun replays the same scenario, not
+  the same interleaving.
+
+### Faults
+
+The nemesis injects one fault at a time: it waits, applies the fault,
+holds it, then reverts it.
+
+| Fault | What it does |
+|---|---|
+| `kill`, `kill-leader` | SIGKILL a minority, or the current leader, then restart them. In-memory, a restarted node recovers only what its storage made durable. |
+| `restart` | Kill a node and bring it back at once, mid-election. |
+| `partition` | Split the cluster into a majority and a minority. |
+| `bridge` | Two halves that can each reach one middle node but not each other. |
+| `isolate-leader` | Cut the leader off from everyone. |
+| `latency`, `loss` | Add delay with jitter, or drop a fraction of messages. Docker uses `tc netem`. |
+| `pause` | SIGSTOP a node (in-memory: freeze its inbound and outbound traffic), then SIGCONT. |
+| `clock-skew` | Run one node's clock 0.5× to 2× as fast, so its timers fire early or late (`skewclock`; in Docker, `POST /debug/clock`). |
+| `crash-storm` | For the whole hold, kill and restart nodes (often the leader) and re-partition the cluster every 5–60 ms, under latency. |
+| `vote-crash` | Targeted. Kill the leader. As soon as a new leader is elected, crash and restart every node that voted for it before its first AppendEntries reaches them. Bring the old leader back, then reconnect both. |
+| `figure-8` | Targeted, the scenario of the paper's Figure 8. Isolate leader L1 while it accepts writes it cannot commit. Let L2 win the next term, then isolate it at once. Re-elect L1 and kill it the moment its commit index moves before its own no-op has committed. Then reconnect L2. |
+
+The two targeted faults use cluster state (roles, terms, votes), as Jepsen
+nemeses do. Correct code survives them like any other fault: 0 violations
+in 300 scenarios of each alone, and in the 1000-scenario run above.
+
+### Injected bugs
+
+Each bug is one line, behind the `raftbugs` build tag (`raft/bugs_on.go`).
+In normal builds the hooks are the constant `false`, and `InjectBug`
+returns `ErrBugsDisabled`. In a `raftbugs` build, a failed safety
+assertion stops only the node, and the harness restarts it, so the
+history can still be checked.
+
+| Bug (`-bug`) | The one line | Run (`make chaos-bugs`) | Caught |
+|---|---|---|---|
+| `follower-reads` | `Get` served from the local state machine on any node (`server.ReadsFollowerUnsafe`) | every fault | **197 of 200** scenarios |
+| `forget-vote` | `persistState` saves `votedFor = None`, so a restarted node can vote twice in one term | `-faults vote-crash -nodes 3 -prevote off` | **67 of 200** |
+| `commit-old-term` | `advanceCommitIndex` skips the "only entries of the current term" rule (§5.4.2) | `-faults figure-8` | **20 of 200** |
+
+Every count is a Porcupine violation: a history that no sequential order
+explains. In some of those scenarios a node also failed a safety assertion
+(`raft: log matching violated` and similar). Those assertions are reported
+separately and never counted as catches.
+
+What it takes to catch each bug is part of the result:
+
+- **Follower reads** are stale whenever a follower lags. Almost any
+  fault exposes them.
+- **A forgotten vote** is harmless unless the voter crashes after voting
+  and before it hears from the new leader. That window is a few
+  milliseconds wide. Random faults found it in 0 of 200 scenarios, so
+  `vote-crash` opens it on purpose. With PreVote on, the stale candidate
+  has to pre-vote first, and that moves it into a later term, past the
+  forgotten vote. The bug is only exploitable with PreVote off, so the demo
+  turns it off. That is itself a finding: PreVote masks this bug.
+- **Committing an old-term entry** needs three leaders in three terms
+  with divergent logs, plus a crash between two specific messages: the
+  Figure 8 sequence. Random faults hit it in 0–2 of 200 scenarios;
+  `figure-8` raises that to 10%. In `-bug commit-old-term` runs, followers
+  also take one entry per AppendEntries, so old entries reach a majority
+  before the no-op does.
+
+### When a scenario fails
+
+A violation leaves `chaos-out/<bug>-seed-<n>/` behind:
+
+| File | Contents |
+|---|---|
+| `README.txt` | Seed, cluster, and the command that reruns this scenario. |
+| `scenario.json` | The full scenario: seed, configuration, every fault with its time and detail, crashed nodes. |
+| `history.json` | Every operation: process, kind, key, values, call and return time. |
+| `linearizability.html` | Porcupine's visualization: the longest prefix of each key's history that linearizes, and the operations no order can explain. |
+
+### Backends
+
+- **In-memory (`-backend inmem`, the default).** Real `raft.Node`s and KV
+  servers in one process, on `transport/inmem`, with memory storage that
+  loses whatever was not durable on a crash. Clients reach the servers
+  over gRPC (bufconn). Scenarios run in parallel: 1000 scenarios take
+  about four minutes on 12 hardware threads.
+- **Docker (`-backend docker`).** Drives the compose cluster:
+  `docker kill` and `docker start`, `docker kill --signal SIGSTOP` and
+  `SIGCONT`, and iptables `DROP` rules and `tc netem` run from a
+  `nicolaka/netshoot` sidecar in each node's network namespace. Clock
+  skew uses the `--debug-clock` endpoint. Faults are held about 10× longer
+  than in-memory, and scenarios run one at a time. Injected bugs are
+  in-memory only.
+
+
 ## The contracts
 
 The Phase 0 interfaces live in `raft/` and are documented in place:
@@ -377,6 +710,13 @@ result instead of applying it twice. Responses carry a status:
 | `RETRY` | Leadership changed mid-flight; may or may not be applied. | Retry with the **same** `seq` (safe). |
 | `SESSION_EXPIRED` | Session evicted; exactly-once no longer guaranteed. | Register a new session. |
 
+The **Admin** service ([`proto/adminpb/admin.proto`](proto/adminpb/admin.proto),
+same port) has one RPC, `Status`: the node's ID, role, term, leader (ID
+and address), last/commit/applied/snapshot index, log size, members,
+election counters, and on the leader each follower's `matchIndex`. It is
+answered from local state, not through Raft, so during an election nodes
+may disagree. `raftctl status` and `raftctl leader` are built on it.
+
 Raft's own RPCs are in [`proto/raftpb/raft.proto`](proto/raftpb/raft.proto);
 `InstallSnapshot` carries one Figure 13 `offset`/`done` chunk per call, and
 its reply names the next offset.
@@ -392,8 +732,9 @@ its reply names the next offset.
 | 4 | KV state machine, client sessions (exactly-once), gRPC KV API, Go client with leader redirect and backoff | §8, thesis §6.3 | ✅ done |
 | 5 | Linearizable reads: ReadIndex with the term-start no-op, optional leader leases | thesis §6.4, §6.4.1 | ✅ done |
 | 6 | Snapshots and chunked `InstallSnapshot` (sessions included), replication flow control | §7, Fig. 13 | ✅ done |
-| 7 | gRPC Raft transport, runnable server binary, Porcupine linearizability checks; chaos harness, metrics, load generator | — | ⏳ next |
-| 8 | *(optional)* CheckQuorum, single-server membership changes | §6, thesis §4 | |
+| 7 | gRPC Raft transport (pools, lanes, backpressure, deadlines), `raftkv` binary, Docker Compose, `raftctl`, Prometheus metrics, pprof | — | ✅ done |
+| 8 | Chaos harness: concurrent clients, nemesis (crashes, partitions, latency, loss, pauses, clock skew, targeted faults), Porcupine checks; in-memory and Docker backends; three injected bugs caught | Fig. 8, §5.4 | ✅ done |
+| 9 | Load generator; *(optional)* CheckQuorum, single-server membership changes | §6, thesis §4 | ⏳ next |
 
 Every phase is gated on `make race` (`-race -count=50`) passing in CI.
 

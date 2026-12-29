@@ -1,0 +1,52 @@
+// Operator API: what raftctl status and raftctl leader show. Every call is
+// answered from the local node only; nothing goes through Raft, so the
+// answers are point-in-time and may disagree between nodes during an
+// election.
+syntax = "proto3";
+
+package raftkv.admin.v1;
+
+option go_package = "github.com/themaheshrm/RaftForge/proto/adminpb";
+
+service Admin {
+  rpc Status(StatusRequest) returns (StatusResponse);
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_FOLLOWER = 1;
+  ROLE_PRE_CANDIDATE = 2;
+  ROLE_CANDIDATE = 3;
+  ROLE_LEADER = 4;
+}
+
+message StatusRequest {}
+
+message Member {
+  string id = 1;
+  string addr = 2; // as configured on this node; empty if unknown
+}
+
+message StatusResponse {
+  string id = 1;
+  Role role = 2;
+  uint64 term = 3;
+  string leader_id = 4;   // empty if no leader is known
+  string leader_addr = 5; // the leader's address from this node's config
+  string voted_for = 6;
+
+  uint64 last_index = 7;   // last entry in this node's log
+  uint64 commit_index = 8; // highest entry known to be committed
+  uint64 applied_index = 9; // highest entry the KV state machine applied
+  uint64 snapshot_index = 10;
+  uint64 log_entries = 11; // entries held in memory after the snapshot
+  uint64 log_bytes = 12;
+
+  repeated Member members = 13;
+  // Leader only: matchIndex of each other member.
+  map<string, uint64> match_index = 14;
+
+  uint64 elections_started = 15;
+  uint64 elections_won = 16;
+  uint64 leader_changes = 17;
+}

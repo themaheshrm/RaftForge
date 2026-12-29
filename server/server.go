@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"google.golang.org/grpc"
@@ -10,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/themaheshrm/RaftForge/kv"
+	"github.com/themaheshrm/RaftForge/proto/adminpb"
 	"github.com/themaheshrm/RaftForge/proto/kvpb"
 	"github.com/themaheshrm/RaftForge/raft"
 )
@@ -31,6 +33,12 @@ const (
 	// that has not noticed yet serves stale data. Exists to demonstrate
 	// that (server.TestLocalReadsAreStale); never use it.
 	ReadsLocalUnsafe
+	// ReadsFollowerUnsafe: every node, follower or leader, answers Get from
+	// its own state machine, as a "scale reads across replicas" shortcut
+	// would. NOT linearizable: followers lag the leader. It is one of the
+	// bugs the chaos checker must catch (cmd/chaos -bug follower-reads);
+	// never use it.
+	ReadsFollowerUnsafe
 )
 
 // Config configures one KV server.
@@ -49,6 +57,9 @@ type Config struct {
 	// once this many bytes of log have been applied since the last
 	// snapshot (0: DefaultSnapshotBytes; negative: never).
 	SnapshotBytes int64
+	// Members maps node IDs to the addresses clients use, for the Admin
+	// API's leader address and member list (optional).
+	Members map[raft.NodeID]string
 }
 
 // DefaultSnapshotBytes is the log size that triggers a snapshot by default.
@@ -62,6 +73,7 @@ type Server struct {
 	replica *kv.Replica
 	timeout time.Duration
 	reads   ReadMode
+	members map[raft.NodeID]string
 }
 
 // New starts the Raft node and the state machine. Register the server on a
@@ -82,11 +94,17 @@ func New(cfg Config) (*Server, error) {
 		snapBytes = uint64(cfg.SnapshotBytes)
 	}
 	replica := kv.NewReplica(node, kv.ReplicaConfig{MaxSessions: cfg.MaxSessions, SnapshotBytes: snapBytes})
-	return &Server{node: node, replica: replica, timeout: cfg.ProposeTimeout, reads: cfg.Reads}, nil
+	return &Server{
+		node: node, replica: replica, timeout: cfg.ProposeTimeout, reads: cfg.Reads,
+		members: maps.Clone(cfg.Members),
+	}, nil
 }
 
-// Register adds the KV service to a gRPC server.
-func (s *Server) Register(r grpc.ServiceRegistrar) { kvpb.RegisterKVServer(r, s) }
+// Register adds the KV and Admin services to a gRPC server.
+func (s *Server) Register(r grpc.ServiceRegistrar) {
+	kvpb.RegisterKVServer(r, s)
+	adminpb.RegisterAdminServer(r, admin{s: s})
+}
 
 // Node is the Raft node, for wiring its transport handler.
 func (s *Server) Node() *raft.Node { return s.node }
@@ -121,6 +139,8 @@ func (s *Server) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetRespon
 	switch s.reads {
 	case ReadsThroughLog:
 		res, h, err = s.do(ctx, kv.Command{Op: kv.OpGet, Key: req.GetKey()})
+	case ReadsFollowerUnsafe:
+		res, h = s.replica.ReadLocal(req.GetKey()), &kvpb.ResponseHeader{Status: kvpb.Status_STATUS_OK}
 	case ReadsLocalUnsafe:
 		if st, serr := s.node.Status(); serr != nil || st.Role != raft.Leader { //nolint:contextcheck // local status query
 			h = &kvpb.ResponseHeader{Status: kvpb.Status_STATUS_NOT_LEADER, LeaderHint: s.leaderHint()} //nolint:contextcheck // see leaderHint

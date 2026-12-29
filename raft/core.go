@@ -2,6 +2,7 @@ package raft
 
 import (
 	"fmt"
+	"maps"
 	"time"
 )
 
@@ -112,6 +113,12 @@ type core struct {
 	readsDone  []readResult
 	leaseUntil time.Time // lease reads: no other leader can exist before this
 	voteFence  time.Time // lease mode: grant no vote before this
+
+	// Observability counters (Status); never read by the protocol.
+	electionsStarted uint64
+	electionsWon     uint64
+	leaderChanges    uint64
+	leaderSeenTerm   uint64 // the last term in which we learned a leader
 }
 
 func newCore(cfg *Config, st PersistentState, now time.Time) *core {
@@ -253,6 +260,7 @@ func (c *core) startElection() {
 	c.currentTerm++
 	c.votedFor = c.id
 	c.persistState() // durable BEFORE any RequestVote leaves (driver contract)
+	c.electionsStarted++
 	c.votes = map[NodeID]bool{c.id: true}
 	c.resetElectionTimer()
 	if c.hasQuorum() { // single-node cluster
@@ -276,6 +284,8 @@ func (c *core) startElection() {
 func (c *core) becomeLeader() {
 	c.role = Leader
 	c.leader = c.id
+	c.electionsWon++
+	c.sawLeader()
 	c.votes = nil
 	// Fig2/State on leaders: nextIndex "initialized to leader last log
 	// index + 1", matchIndex "initialized to 0".
@@ -456,6 +466,7 @@ func (c *core) handleAppendEntries(args *AppendEntriesArgs) *AppendEntriesReply 
 		c.becomeFollower(args.LeaderID)
 	}
 	c.leader = args.LeaderID
+	c.sawLeader()
 	c.lastLeaderContact = c.now
 	c.voteFence = c.now.Add(c.cfg.ElectionTimeoutMin)
 	// Fig2/Followers.2: AppendEntries from the current leader resets the
@@ -645,7 +656,7 @@ func (c *core) handleAppendEntriesReply(from NodeID, args *AppendEntriesArgs, re
 // Matching, once a current-term entry after them is.
 func (c *core) advanceCommitIndex() {
 	for n := c.lastIndex(); n > c.commitIndex; n-- {
-		if c.termAt(n) != c.currentTerm {
+		if c.termAt(n) != c.currentTerm && !bugOn(BugCommitOldTerm) {
 			return // terms only decrease going back; nothing older qualifies
 		}
 		replicas := 1 // ourselves
@@ -711,8 +722,22 @@ func (c *core) hasQuorum() bool { return len(c.votes) > (len(c.peers)+1)/2 }
 // persistState writes currentTerm and votedFor. Fig2: "Updated on stable
 // storage before responding to RPCs".
 func (c *core) persistState() {
-	if err := c.store.SaveState(c.currentTerm, c.votedFor); err != nil {
+	vote := c.votedFor
+	if bugOn(BugForgetVote) {
+		vote = None
+	}
+	if err := c.store.SaveState(c.currentTerm, vote); err != nil {
 		panic(fatalError{err})
+	}
+}
+
+// sawLeader counts a leader change the first time this node learns of a
+// leader in a term: there is at most one leader per term (Election
+// Safety), so every new leader comes with a new term.
+func (c *core) sawLeader() {
+	if c.leader != None && c.leaderSeenTerm < c.currentTerm {
+		c.leaderSeenTerm = c.currentTerm
+		c.leaderChanges++
 	}
 }
 
@@ -730,12 +755,26 @@ type Status struct {
 	SnapshotIndex uint64
 	LogEntries    int
 	LogBytes      uint64
+	// Match is the leader's matchIndex for each other server (nil unless
+	// Role is Leader): how far each follower's log is known to agree.
+	Match map[NodeID]uint64
+	// Counters since this node started (they reset on restart):
+	// elections it started (became Candidate), elections it won, and
+	// leaders it has learned of, itself included.
+	ElectionsStarted uint64
+	ElectionsWon     uint64
+	LeaderChanges    uint64
 }
 
 func (c *core) status() Status {
-	return Status{
+	s := Status{
 		ID: c.id, Role: c.role, Term: c.currentTerm, Leader: c.leader, VotedFor: c.votedFor,
 		LastIndex: c.lastIndex(), CommitIndex: c.commitIndex, LastApplied: c.lastApplied,
 		SnapshotIndex: c.snapIndex, LogEntries: len(c.log), LogBytes: c.logBytes,
+		ElectionsStarted: c.electionsStarted, ElectionsWon: c.electionsWon, LeaderChanges: c.leaderChanges,
 	}
+	if c.role == Leader {
+		s.Match = maps.Clone(c.matchIndex)
+	}
+	return s
 }

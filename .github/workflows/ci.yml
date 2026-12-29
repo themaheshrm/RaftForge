@@ -63,3 +63,62 @@ jobs:
         with:
           name: race-log
           path: race.log
+
+  docker:
+    # The image builds, and a 3-node compose cluster elects a leader and
+    # serves a write and a read from every node.
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE: docker compose -f deploy/docker-compose.yml
+      EPS: n1:7000,n2:7000,n3:7000
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t raftkv:dev .
+      - name: Start cluster
+        run: $COMPOSE up -d --no-build
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctl() { $COMPOSE exec -T "$1" raftctl --endpoints "$EPS" "${@:2}"; }
+          for i in $(seq 60); do ctl n1 leader && break; sleep 1; done
+          ctl n1 put smoke ok
+          for n in n1 n2 n3; do test "$(ctl $n get smoke)" = ok; done
+          ctl n1 status
+          # Kill the leader: the other two must elect a new one and serve.
+          leader=$(ctl n1 --json leader | sed -n 's/.*"id": "\(n[0-9]\)".*/\1/p')
+          $COMPOSE kill "$leader"
+          live=$(printf 'n1\nn2\nn3\n' | grep -v "$leader" | head -1)
+          for i in $(seq 60); do ctl "$live" put after-failover yes && break; sleep 1; done
+          test "$(ctl "$live" get after-failover)" = yes
+          $COMPOSE start "$leader"
+          for i in $(seq 60); do ctl "$live" status && break; sleep 1; done
+          curl -fsS localhost:9001/metrics | grep -E '^raft_(term|commit_index|elections_started_total) '
+      - name: Logs
+        if: failure()
+        run: $COMPOSE logs --no-color
+      - name: Stop cluster
+        if: always()
+        run: $COMPOSE down -v
+
+  chaos:
+    # Jepsen-style scenarios on the in-memory backend, then each injected
+    # bug must be caught. Violations leave seed, history and Porcupine's
+    # HTML view in chaos-out/.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Correct code, every fault
+        run: make chaos SCENARIOS=300
+      - name: Each injected bug is caught
+        run: make chaos-bugs BUG_SCENARIOS=200
+      - name: Upload violations
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chaos-out
+          path: chaos-out/

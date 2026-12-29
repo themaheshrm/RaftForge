@@ -134,6 +134,7 @@ func (c *core) handleInstallSnapshot(args *InstallSnapshotArgs) *InstallSnapshot
 		c.becomeFollower(args.LeaderID)
 	}
 	c.leader = args.LeaderID
+	c.sawLeader()
 	c.lastLeaderContact = c.now
 	c.voteFence = c.now.Add(c.cfg.ElectionTimeoutMin)
 	c.resetElectionTimer()

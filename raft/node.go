@@ -3,6 +3,7 @@ package raft
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -338,10 +339,14 @@ func (n *Node) run(c *core) {
 	defer func() {
 		if r := recover(); r != nil {
 			f, ok := r.(fatalError)
-			if !ok {
+			if !ok && !recoverAssertions {
 				panic(r) // a bug, e.g. a broken safety invariant: crash loudly
 			}
-			n.err = f
+			if ok {
+				n.err = f
+			} else {
+				n.err = AssertionError{Msg: fmt.Sprint(r)}
+			}
 			n.stopped.Do(func() { close(n.stopCh) })
 		}
 	}()
