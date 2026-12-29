@@ -30,6 +30,15 @@ type Workload struct {
 	AttemptTimeout time.Duration
 }
 
+// keyNames lists every key the scenario's clients may touch.
+func (w Workload) keyNames() []string {
+	keys := make([]string, w.Keys)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("%sk%d", w.Prefix, i)
+	}
+	return keys
+}
+
 // runWorkload runs w.Clients clients until ctx is done, recording every
 // operation in h. Client i draws its operations from a generator seeded
 // with (seed, i), so the sequence of choices is reproducible; their
@@ -46,10 +55,7 @@ func runWorkload(ctx context.Context, c Cluster, h *History, w Workload, seed ui
 		defer func() { _ = cc.Close() }()
 		stubs[id] = kvpb.NewKVClient(cc)
 	}
-	keys := make([]string, w.Keys)
-	for i := range keys {
-		keys[i] = fmt.Sprintf("%sk%d", w.Prefix, i)
-	}
+	keys := w.keyNames()
 	var procs atomic.Int64
 	var wg sync.WaitGroup
 	for i := range w.Clients {

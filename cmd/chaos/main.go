@@ -13,6 +13,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -25,7 +26,16 @@ import (
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-func run(args []string, stdout, stderr io.Writer) int {
+// config is what the command line asks for.
+type config struct {
+	backend, compose string
+	parallel         int
+	quiet            bool
+	options          chaos.Options
+}
+
+// parseFlags turns the command line into a config.
+func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs := flag.NewFlagSet("chaos", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
@@ -46,32 +56,68 @@ func run(args []string, stdout, stderr io.Writer) int {
 		quiet    = fs.Bool("q", false, "no per-scenario progress lines")
 	)
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return config{}, err
 	}
 	if *preVote != "" && *preVote != "on" && *preVote != "off" {
-		_, _ = fmt.Fprintln(stderr, "chaos: -prevote must be on or off")
-		return 2
+		return config{}, errors.New("-prevote must be on or off")
 	}
 	fl, err := chaos.ParseFaults(*faults)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "chaos:", err)
-		return 2
+		return config{}, err
 	}
-	o := chaos.Options{
-		Scenarios: *n, Seed: *seed, Nodes: *nodes, PreVote: *preVote, Duration: *duration, Clients: *clients, Keys: *keys,
-		Faults: fl, Bug: *bug, OutDir: *out, CheckTimeout: *checkTO,
-	}
-	if !*quiet {
-		o.Progress = stderr
-	}
+	// The flags a rerun must repeat: those that were set, except the ones
+	// that pick the scenarios or where the output goes.
+	var rerun []string
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "seed", "scenarios", "parallel", "out", "q":
+		default:
+			rerun = append(rerun, "-"+f.Name+"="+f.Value.String())
+		}
+	})
+	return config{
+		backend: *backend, compose: *compose, parallel: *parallel, quiet: *quiet,
+		options: chaos.Options{
+			Scenarios: *n, Seed: *seed, Nodes: *nodes, PreVote: *preVote, Duration: *duration, Clients: *clients, Keys: *keys,
+			Faults: fl, Bug: *bug, OutDir: *out, CheckTimeout: *checkTO, Args: rerun,
+		},
+	}, nil
+}
 
-	var b chaos.Backend
-	switch *backend {
+// forBackend fills in the settings that depend on the backend; nodes is
+// the size of the compose cluster (docker only).
+func forBackend(o chaos.Options, backend string, nodes int) chaos.Options {
+	switch backend {
 	case "inmem":
 		if o.Duration == 0 {
 			o.Duration = 3 * time.Second
 		}
-		ib, err := chaos.NewInMemBackend(*parallel, *bug)
+	case "docker":
+		if o.Duration == 0 {
+			o.Duration = 30 * time.Second
+		}
+		o.Nodes, o.Pace = nodes, 10
+	}
+	return o
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	cfg, err := parseFlags(args, stderr)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "chaos:", err)
+		return 2
+	}
+	o := cfg.options
+	bug, out := &o.Bug, &o.OutDir
+	if !cfg.quiet {
+		o.Progress = stderr
+	}
+
+	var b chaos.Backend
+	switch cfg.backend {
+	case "inmem":
+		o = forBackend(o, cfg.backend, 0)
+		ib, err := chaos.NewInMemBackend(cfg.parallel, *bug)
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "chaos:", err)
 			return 2
@@ -82,19 +128,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "chaos: -bug is in-memory only (the image is built without -tags raftbugs)")
 			return 2
 		}
-		d, err := chaos.NewDocker(chaos.DockerOptions{ComposeFile: *compose})
+		d, err := chaos.NewDocker(chaos.DockerOptions{ComposeFile: cfg.compose})
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "chaos:", err)
 			return 2
 		}
 		defer func() { _ = d.Close() }()
-		if o.Duration == 0 {
-			o.Duration = 30 * time.Second
-		}
-		o.Nodes, o.Pace = len(d.Nodes()), 10
+		o = forBackend(o, cfg.backend, len(d.Nodes()))
 		b = chaos.DockerBackend{C: d}
 	default:
-		_, _ = fmt.Fprintf(stderr, "chaos: unknown backend %q\n", *backend)
+		_, _ = fmt.Fprintf(stderr, "chaos: unknown backend %q\n", cfg.backend)
 		return 2
 	}
 
@@ -103,6 +146,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	sum.Print(stdout)
 	caught := len(sum.Violations)
 	switch {
+	case sum.Errors > 0:
+		// A scenario that did not run proves nothing: never report success.
+		_, _ = fmt.Fprintf(stdout, "\nFAIL: %d scenario(s) did not run cleanly\n", sum.Errors)
+		return 1
 	case *bug == "" && caught == 0:
 		return 0
 	case *bug == "":

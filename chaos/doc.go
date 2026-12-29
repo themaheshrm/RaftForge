@@ -27,12 +27,22 @@
 // # Backends
 //
 // InMem runs real raft nodes and KV servers in this process on the
-// in-memory network: fast enough for thousands of scenarios in minutes,
-// and seeded, so a seed fixes the cluster size, configuration, every
-// client's operation choices and every fault decision. Goroutine timing
-// is not seeded, so a rerun replays the same scenario, not the same
-// interleaving. Docker drives a compose cluster through docker kill,
-// SIGSTOP, iptables and tc netem.
+// in-memory network: fast enough for thousands of scenarios in minutes.
+// Docker drives a compose cluster through docker kill, SIGSTOP, iptables
+// and tc netem.
+//
+// # Reruns
+//
+// Seeds fix the planned random choices; faults that depend on runtime
+// state (e.g. who is leader) and goroutine/network timing are not
+// deterministic, so reruns may differ.
+//
+// # Clean state
+//
+// The checker assumes every key starts absent. Each run puts a random ID
+// in its key names, and the Docker backend, whose cluster keeps its data,
+// refuses to start a scenario if one of its keys already exists. The
+// in-memory backend builds a new cluster with empty storage per scenario.
 //
 // # Bugs
 //

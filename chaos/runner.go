@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,7 @@ type Result struct {
 	Elapsed  time.Duration `json:"elapsed"`
 	history  []Op
 	info     *porcupine.LinearizationInfo // non-nil for a violation
+	args     []string                     // Options.Args
 }
 
 // Backend starts a cluster for a scenario.
@@ -72,6 +74,14 @@ type Options struct {
 	Faults    []Fault
 	Bug       string
 	OutDir    string // artifacts of failed scenarios
+	// RunID makes this run's key names differ from every other run's, so a
+	// cluster that keeps its data between runs (Docker) cannot serve values
+	// an earlier run wrote. Run picks a random one if it is empty.
+	RunID string
+	// Args are the command-line flags that configured this run, without
+	// -seed and -scenarios. A failure's README.txt repeats them, so that
+	// its rerun command plans the scenario the same way.
+	Args []string
 	// CheckTimeout bounds Porcupine per history.
 	CheckTimeout time.Duration
 	// Pace scales client timeouts and nemesis timing (0 or 1: in-memory
@@ -104,7 +114,7 @@ func (o Options) Plan(i int) Scenario {
 	return Scenario{
 		Seed: seed, Nodes: nodes, PreVote: preVote, Duration: o.Duration, Bug: o.Bug,
 		Workload: Workload{
-			Clients: o.Clients, Keys: o.Keys, Prefix: fmt.Sprintf("s%d/", seed),
+			Clients: o.Clients, Keys: o.Keys, Prefix: keyPrefix(o.RunID, seed),
 			OpTimeout: op, AttemptTimeout: attempt,
 		},
 		Nemesis: Nemesis{
@@ -113,6 +123,43 @@ func (o Options) Plan(i int) Scenario {
 			HoldMin: scale(100*time.Millisecond, o.Pace), HoldMax: scale(700*time.Millisecond, o.Pace),
 		},
 	}
+}
+
+// keyPrefix is unique per run and, within a run, per scenario.
+func keyPrefix(runID string, seed uint64) string {
+	if runID == "" {
+		return fmt.Sprintf("s%d/", seed)
+	}
+	return fmt.Sprintf("%s-s%d/", runID, seed)
+}
+
+// rerunArgs is Args or, for a run that did not come from a command line,
+// the flags that describe the options.
+func (o Options) rerunArgs() []string {
+	if o.Args != nil {
+		return o.Args
+	}
+	var args []string
+	add := func(name string, set bool, value any) {
+		if set {
+			args = append(args, fmt.Sprintf("-%s=%v", name, value))
+		}
+	}
+	add("nodes", o.Nodes != 0, o.Nodes)
+	add("prevote", o.PreVote != "", o.PreVote)
+	add("duration", o.Duration != 0, o.Duration)
+	add("clients", o.Clients != 0, o.Clients)
+	add("keys", o.Keys != 0, o.Keys)
+	add("check-timeout", o.CheckTimeout != 0, o.CheckTimeout)
+	if len(o.Faults) != len(AllFaults) {
+		names := make([]string, len(o.Faults))
+		for i, f := range o.Faults {
+			names[i] = string(f)
+		}
+		add("faults", true, strings.Join(names, ","))
+	}
+	add("bug", o.Bug != "", o.Bug)
+	return args
 }
 
 // RunScenario runs one scenario on b and checks its history.
@@ -189,6 +236,9 @@ type Summary struct {
 // writes artifacts for each violation under o.OutDir.
 func Run(b Backend, o Options) Summary {
 	start := time.Now()
+	if o.RunID == "" {
+		o.RunID = fmt.Sprintf("%08x", rand.Uint32())
+	}
 	sum := Summary{Backend: b.Name(), Bug: o.Bug, Faults: map[Fault]int{}}
 	results := make([]Result, o.Scenarios)
 	var next atomic.Int64
@@ -203,6 +253,7 @@ func Run(b Backend, o Options) Summary {
 					return
 				}
 				r := RunScenario(b, o.Plan(i), o.CheckTimeout)
+				r.args = o.rerunArgs()
 				if r.Verdict == NotLinearizable && o.OutDir != "" {
 					dir, err := r.WriteArtifacts(o.OutDir)
 					if err != nil {
@@ -283,29 +334,34 @@ func (r Result) WriteArtifacts(root string) (string, error) {
 			return "", err
 		}
 	}
-	tags := ""
-	if slices.Contains(raft.Bugs, raft.Bug(r.Scenario.Bug)) {
-		tags = "-tags raftbugs "
-	}
-	rerun := fmt.Sprintf("go run %s./cmd/chaos -seed %d -scenarios 1 -nodes %d -prevote %s -duration %v -clients %d -keys %d",
-		tags, r.Scenario.Seed, r.Scenario.Nodes, map[bool]string{true: "on", false: "off"}[r.Scenario.PreVote],
-		r.Scenario.Duration, r.Scenario.Workload.Clients, r.Scenario.Workload.Keys)
-	if fs := r.Scenario.Nemesis.Faults; len(fs) != len(AllFaults) {
-		names := make([]string, len(fs))
-		for i, f := range fs {
-			names[i] = string(f)
-		}
-		rerun += " -faults " + strings.Join(names, ",")
-	}
-	if r.Scenario.Bug != "" {
-		rerun += " -bug " + r.Scenario.Bug
-	}
+	rerun := r.rerunCommand()
 	readme := fmt.Sprintf("Linearizability violation\n\nseed %d, %d nodes, bug %q\n%d ops (%d pending), %d faults\n\n"+
 		"Open linearizability.html in a browser: Porcupine shows the longest prefix of the\n"+
 		"history that linearizes and the operations no order can explain.\n\n"+
-		"Rerun the same scenario (same faults and operations; timing differs):\n  %s\n",
+		"Rerun this seed:\n  %s\n\n"+
+		"Seeds fix the planned random choices; faults that depend on runtime state\n"+
+		"(e.g. who is leader) and goroutine/network timing are not deterministic, so\n"+
+		"reruns may differ.\n",
 		r.Scenario.Seed, r.Scenario.Nodes, r.Scenario.Bug, r.Ops, r.Pending, len(r.FaultLog), rerun)
 	return dir, os.WriteFile(filepath.Join(dir, "README.txt"), []byte(readme), 0o600)
+}
+
+// rerunCommand is the command that runs this scenario's seed again with
+// the flags of the original run.
+func (r Result) rerunCommand() string {
+	cmd := []string{"go", "run"}
+	if slices.Contains(raft.Bugs, raft.Bug(r.Scenario.Bug)) {
+		cmd = append(cmd, "-tags", "raftbugs")
+	}
+	cmd = append(cmd, "./cmd/chaos")
+	for _, a := range r.args {
+		if strings.ContainsAny(a, " \t") {
+			a = `"` + a + `"`
+		}
+		cmd = append(cmd, a)
+	}
+	cmd = append(cmd, "-seed", strconv.FormatUint(r.Scenario.Seed, 10), "-scenarios", "1")
+	return strings.Join(cmd, " ")
 }
 
 // Print writes the summary table.
@@ -349,4 +405,11 @@ func (s Summary) Print(w io.Writer) {
 			_, _ = fmt.Fprintln(w, "  "+v.line())
 		}
 	}
+}
+
+// WithArgs returns r with the flags its README.txt should repeat
+// (Options.Args), for artifacts written outside Run.
+func (r Result) WithArgs(args []string) Result {
+	r.args = args
+	return r
 }

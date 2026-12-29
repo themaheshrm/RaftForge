@@ -151,7 +151,7 @@ func TestFollowerReadsAreCaught(t *testing.T) {
 		}
 	}
 	readme, _ := os.ReadFile(filepath.Join(dir, "README.txt"))
-	if !strings.Contains(string(readme), "-bug follower-reads") {
+	if !strings.Contains(string(readme), "-bug=follower-reads") {
 		t.Errorf("README lacks the rerun command:\n%s", readme)
 	}
 	var sb strings.Builder

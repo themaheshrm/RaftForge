@@ -352,6 +352,12 @@ func (b DockerBackend) Start(sc Scenario) (Cluster, error) {
 	if sc.Nodes != len(b.C.ids) {
 		return nil, fmt.Errorf("chaos: scenario wants %d nodes, the compose cluster has %d", sc.Nodes, len(b.C.ids))
 	}
+	// The compose cluster keeps its data between scenarios and runs.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := checkClean(ctx, b.C, sc.Workload.keyNames()); err != nil {
+		return nil, err
+	}
 	return b.C, nil
 }
 
