@@ -165,7 +165,7 @@ func TestMemoryStaysBoundedOver1MOps(t *testing.T) {
 	ops := 1_000_000
 	switch {
 	case raceEnabled:
-		ops = 20_000 // the race detector is ~10x slower and inflates the heap
+		ops = 100_000 // the race detector inflates the heap; fewer ops leave too few samples
 	case testing.Short():
 		ops = 100_000
 	}
