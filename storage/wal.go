@@ -41,10 +41,17 @@ type Store struct {
 	lastIndex uint64 // last stored entry index, or snapIndex if none
 	err       error  // sticky: once set, every mutating call returns it
 
+	// A batch (raft.BatchStorage) collects appended entries here and writes
+	// them as ONE frame, so the recovery rule "every frame is fsynced before
+	// the next is written" holds with group fsync too.
+	batching bool
+	pending  []byte // encoded entries, not yet written
+	pendingN uint64
+
 	faults *faults // test-only fault injection; nil in production
 }
 
-var _ raft.Storage = (*Store)(nil)
+var _ raft.BatchStorage = (*Store)(nil)
 
 // Open opens (creating if needed) the store in dir and recovers it: a torn
 // write at the WAL's tail is truncated away; any other damage returns an
@@ -166,11 +173,44 @@ func (s *Store) AppendLog(entries []raft.LogEntry) error {
 			return fmt.Errorf("storage: AppendLog: non-contiguous indexes %d, %d", entries[i-1].Index, entries[i].Index)
 		}
 	}
-	if err := s.writeFrame(encodeEntries(entries)); err != nil {
+	if s.batching {
+		for _, en := range entries {
+			s.pending = appendEntry(s.pending, en)
+		}
+		s.pendingN += uint64(len(entries))
+	} else if err := s.writeFrame(encodeEntries(entries)); err != nil {
 		return err
 	}
 	s.lastIndex = entries[len(entries)-1].Index
 	return nil
+}
+
+// BeginBatch implements raft.BatchStorage.
+func (s *Store) BeginBatch() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.batching = true
+}
+
+// Sync implements raft.BatchStorage.
+func (s *Store) Sync() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.batching = false
+	return s.flush()
+}
+
+// flush writes and fsyncs any batched entries. Caller holds s.mu.
+func (s *Store) flush() error {
+	if s.err != nil {
+		return s.err
+	}
+	if s.pendingN == 0 {
+		return nil
+	}
+	payload := entriesPayload(s.pendingN, s.pending)
+	s.pending, s.pendingN = s.pending[:0], 0 // before writeFrame, which flushes
+	return s.writeFrame(payload)
 }
 
 // TruncateLog implements raft.Storage.
@@ -199,8 +239,8 @@ func (s *Store) TruncateLog(from uint64) error {
 func (s *Store) SaveSnapshot(snap raft.Snapshot) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.err != nil {
-		return s.err
+	if err := s.flush(); err != nil {
+		return err
 	}
 	if err := s.saveSnapshot(snap); err != nil {
 		s.fail(err)
@@ -274,6 +314,11 @@ func (s *Store) Load() (raft.PersistentState, error) {
 	if errors.Is(s.err, ErrClosed) {
 		return raft.PersistentState{}, ErrClosed
 	}
+	if s.err == nil {
+		if err := s.flush(); err != nil {
+			return raft.PersistentState{}, err
+		}
+	}
 	return load(s.dir)
 }
 
@@ -295,10 +340,11 @@ func load(dir string) (raft.PersistentState, error) {
 
 // ---- writing ----
 
-// writeFrame appends one frame and fsyncs it. Caller holds s.mu.
+// writeFrame appends one frame and fsyncs it, after any batched entries.
+// Caller holds s.mu.
 func (s *Store) writeFrame(payload []byte) error {
-	if s.err != nil {
-		return s.err
+	if err := s.flush(); err != nil {
+		return err
 	}
 	buf := appendFrame(nil, payload)
 	if s.faults != nil && s.faults.tear != nil {
@@ -528,6 +574,9 @@ func readSnapshot(dir string) (*raft.Snapshot, error) {
 	}
 	d := decoder{b: p[1:]}
 	s := &raft.Snapshot{LastIncludedIndex: d.u64(), LastIncludedTerm: d.u64(), Data: d.bytes()}
+	if d.err == nil && len(d.b) > 0 {
+		s.Config = d.bytes()
+	}
 	if err := d.done(); err != nil {
 		return nil, fmt.Errorf("snapshot file: %w", err)
 	}

@@ -24,6 +24,14 @@ type Transport interface {
 	InstallSnapshot(ctx context.Context, to NodeID, args *InstallSnapshotArgs) (*InstallSnapshotReply, error)
 }
 
+// PeerUpdater is implemented by transports that need to be told who the
+// members are (to open connections). The node calls it with the whole
+// configuration at start and whenever it changes, on the event loop, before
+// sending anything that depends on it: it must not block.
+type PeerUpdater interface {
+	UpdatePeers(members []Member)
+}
+
 // Handler is the inbound half: the Raft node implements it and a transport
 // server dispatches received RPCs to it.
 //

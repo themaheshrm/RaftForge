@@ -5,6 +5,10 @@
 //	raftctl [flags] del <key>           delete a key
 //	raftctl [flags] status              term, role, commit and applied index of every endpoint
 //	raftctl [flags] leader              the current leader
+//	raftctl [flags] member list         members, voter or learner, and progress
+//	raftctl [flags] member add <id> <addr>   add a server as a learner
+//	raftctl [flags] member promote <id>      make a caught-up learner a voter
+//	raftctl [flags] member remove <id>       remove a server (the leader too)
 //
 // Endpoints (--endpoints or RAFTCTL_ENDPOINTS) are host:port or
 // id=host:port, comma separated. raftctl asks each endpoint for its node
@@ -44,6 +48,10 @@ Commands:
   del <key>           delete key
   status              term, role, commit and applied index of every endpoint
   leader              the current leader
+  member list                  members of the cluster
+  member add <id> <addr>       add a server (started with --join) as a learner
+  member promote <id>          make a caught-up learner a voter
+  member remove <id>           remove a server, the leader included
 
 Flags:
 `
@@ -99,6 +107,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	cmd, rest := fs.Arg(0), fs.Args()[1:]
 	want := map[string]int{"put": 2, "get": 1, "del": 1, "delete": 1, "status": 0, "leader": 0}
 	n, ok := want[cmd]
+	if cmd == "member" {
+		n, ok = len(rest), true // member checks its own arguments
+	}
 	if !ok {
 		_, _ = fmt.Fprintf(stderr, "raftctl: unknown command %q\n\n", cmd)
 		fs.Usage()
@@ -119,8 +130,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 		err = c.status(ctx)
 	case "leader":
 		err = c.leader(ctx)
+	case "member":
+		err = c.member(ctx, rest)
 	}
 	if err != nil {
+		if u := errUsage(""); errors.As(err, &u) {
+			_, _ = fmt.Fprintln(stderr, "raftctl:", err)
+			return 2
+		}
 		if !errors.Is(err, errSilent) {
 			_, _ = fmt.Fprintln(stderr, "raftctl:", err)
 		}
@@ -128,6 +145,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	}
 	return 0
 }
+
+// errUsage is a command-line mistake (exit status 2).
+type errUsage string
+
+func (e errUsage) Error() string { return string(e) }
 
 // errSilent: the command already explained the failure.
 var errSilent = errors.New("silent")

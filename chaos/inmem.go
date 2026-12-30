@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,9 @@ import (
 // InMemOptions configures an in-memory cluster.
 type InMemOptions struct {
 	Nodes int
-	Seed  uint64 // network loss/delay decisions and election jitter
+	// Spares are extra servers, started but not members (membership churn).
+	Spares int
+	Seed   uint64 // network loss/delay decisions and election jitter
 
 	ElectionMin, ElectionMax, Heartbeat time.Duration
 	// SnapshotBytes and ChunkSize are small by default so scenarios also
@@ -32,9 +35,11 @@ type InMemOptions struct {
 	ChunkSize     int
 	// MaxEntriesPerAppend 0 means raft's default.
 	MaxEntriesPerAppend int
-	Reads               server.ReadMode
-	LeaseReads          bool
-	PreVote             bool
+	// MaxInflightAppends 0 means: pipelining (4) for odd seeds, off for even.
+	MaxInflightAppends int
+	Reads              server.ReadMode
+	LeaseReads         bool
+	PreVote            bool
 }
 
 func (o InMemOptions) withDefaults() InMemOptions {
@@ -43,6 +48,9 @@ func (o InMemOptions) withDefaults() InMemOptions {
 	}
 	if o.ElectionMin == 0 {
 		o.ElectionMin, o.ElectionMax, o.Heartbeat = 60*time.Millisecond, 120*time.Millisecond, 12*time.Millisecond
+	}
+	if o.MaxInflightAppends == 0 {
+		o.MaxInflightAppends = 1 + 3*int(o.Seed&1)
 	}
 	if o.SnapshotBytes == 0 {
 		o.SnapshotBytes = 8 << 10
@@ -92,7 +100,7 @@ type imNode struct {
 	stopping bool // stopped on purpose (Kill/Close), not crashed
 }
 
-var _ Cluster = (*InMem)(nil)
+var _ Reconfigurable = (*InMem)(nil)
 
 // NewInMem starts the cluster.
 func NewInMem(o InMemOptions) (*InMem, error) {
@@ -102,7 +110,7 @@ func NewInMem(o InMemOptions) (*InMem, error) {
 		nodes: map[string]*imNode{}, stores: map[string]*raft.MemoryStorage{},
 		clocks: map[string]*skewclock.Clock{}, gates: map[string]*gate{},
 	}
-	for i := range o.Nodes {
+	for i := range o.Nodes + o.Spares {
 		id := fmt.Sprintf("n%d", i+1)
 		c.ids = append(c.ids, raft.NodeID(id))
 		c.stores[id], c.clocks[id], c.gates[id] = raft.NewMemoryStorage(), skewclock.New(), &gate{}
@@ -124,12 +132,18 @@ func (c *InMem) start(id string) error {
 	}
 	c.starts++
 	g := c.gates[id]
+	bootstrap := c.ids[:c.opts.Nodes]
+	join := !slices.Contains(bootstrap, raft.NodeID(id))
+	if join {
+		bootstrap = nil
+	}
 	srv, err := server.New(server.Config{
 		Raft: raft.Config{
-			ID: raft.NodeID(id), Peers: c.ids,
+			ID: raft.NodeID(id), Peers: bootstrap, Join: join,
 			ElectionTimeoutMin: c.opts.ElectionMin, ElectionTimeoutMax: c.opts.ElectionMax, HeartbeatInterval: c.opts.Heartbeat,
 			PreVote: c.opts.PreVote, LeaseReads: c.opts.LeaseReads, SnapshotChunkSize: c.opts.ChunkSize,
 			MaxEntriesPerAppend: c.opts.MaxEntriesPerAppend,
+			MaxInflightAppends:  c.opts.MaxInflightAppends,
 			Clock:               c.clocks[id], Rand: rand.New(rand.NewPCG(c.opts.Seed, c.starts)),
 			Transport: gatedTransport{t: c.net.Endpoint(raft.NodeID(id)), g: g}, Storage: c.stores[id],
 		},
@@ -226,6 +240,29 @@ func (c *InMem) Status(_ context.Context, id string) (NodeStatus, bool) {
 		Role: strings.ToLower(st.Role.String()), Term: st.Term, VotedFor: string(st.VotedFor),
 		Leader: string(st.Leader), Commit: st.CommitIndex, Last: st.LastIndex,
 	}, true
+}
+
+// Configuration implements Reconfigurable.
+func (c *InMem) Configuration(id string) ([]raft.Member, bool) {
+	s, ok := c.Replica(id)
+	if !ok {
+		return nil, false
+	}
+	st, err := s.Node().Status()
+	if err != nil {
+		return nil, false
+	}
+	return st.Members, true
+}
+
+// ChangeMembership implements Reconfigurable.
+func (c *InMem) ChangeMembership(ctx context.Context, id string, ch raft.ConfChange) error {
+	s, ok := c.Replica(id)
+	if !ok {
+		return fmt.Errorf("chaos: %s is down", id)
+	}
+	_, err := s.Node().ChangeMembership(ctx, ch)
+	return err
 }
 
 // Endpoints implements Cluster.

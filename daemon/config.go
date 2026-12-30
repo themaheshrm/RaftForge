@@ -24,6 +24,10 @@ type Config struct {
 	// Peers maps every member's ID, this node's included, to the gRPC
 	// address the others (and clients) reach it at.
 	Peers PeerMap `json:"peers"`
+	// Join starts a server to be added to a running cluster (raftctl
+	// member add): it starts no elections until the leader has sent it a
+	// configuration. Peers then only needs this node's own entry.
+	Join bool `json:"join"`
 	// Listen is the gRPC listen address, serving the Raft, KV and Admin
 	// APIs.
 	Listen string `json:"listen"`
@@ -46,6 +50,14 @@ type Config struct {
 	SnapshotChunkSize int      `json:"snapshot_chunk_size"`
 	MaxSessions       int      `json:"max_sessions"`
 	ProposeTimeout    Duration `json:"propose_timeout"`
+
+	// Write-path batching (raft.Config fields of the same names). For each,
+	// 1 (or false) turns the optimization off.
+	MaxAppendEntries   int  `json:"max_append_entries"`
+	MaxInflightAppends int  `json:"max_inflight_appends"`
+	MaxProposalBatch   int  `json:"max_proposal_batch"`
+	MaxReadBatch       int  `json:"max_read_batch"`
+	GroupSync          bool `json:"group_sync"`
 
 	// Transport tuning (grpctransport.Config).
 	PeerConns   int `json:"peer_conns"`
@@ -80,6 +92,11 @@ func Defaults() Config {
 		SnapshotBytes:      server.DefaultSnapshotBytes,
 		SnapshotChunkSize:  64 << 10,
 		ProposeTimeout:     Duration(2 * time.Second),
+		MaxAppendEntries:   64,
+		MaxInflightAppends: 1,
+		MaxProposalBatch:   256,
+		MaxReadBatch:       256,
+		GroupSync:          true,
 		PeerConns:          grpctransport.DefaultConnsPerPeer,
 		PeerQueue:          grpctransport.DefaultQueueDepth,
 		PeerWorkers:        grpctransport.DefaultWorkers,
@@ -140,11 +157,20 @@ func (c *Config) raftConfig(tr raft.Transport, st raft.Storage) raft.Config {
 	for i, id := range ids {
 		peers[i] = raft.NodeID(id)
 	}
+	addrs := make(map[raft.NodeID]string, len(c.Peers))
+	for id, addr := range c.Peers {
+		addrs[raft.NodeID(id)] = addr
+	}
+	if c.Join {
+		peers = nil
+	}
 	return raft.Config{
-		ID: raft.NodeID(c.ID), Peers: peers,
+		ID: raft.NodeID(c.ID), Peers: peers, Addrs: addrs, Join: c.Join,
 		ElectionTimeoutMin: time.Duration(c.ElectionTimeoutMin), ElectionTimeoutMax: time.Duration(c.ElectionTimeoutMax),
 		HeartbeatInterval: time.Duration(c.HeartbeatInterval), RPCTimeout: time.Duration(c.RPCTimeout),
 		PreVote: c.PreVote, LeaseReads: c.LeaseReads, SnapshotChunkSize: c.SnapshotChunkSize,
+		MaxEntriesPerAppend: c.MaxAppendEntries, MaxInflightAppends: c.MaxInflightAppends,
+		MaxProposalBatch: c.MaxProposalBatch, MaxReadBatch: c.MaxReadBatch, GroupSync: c.GroupSync,
 		Transport: tr, Storage: st,
 	}
 }

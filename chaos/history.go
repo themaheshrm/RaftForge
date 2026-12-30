@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anishathalye/porcupine"
@@ -53,14 +54,28 @@ type Op struct {
 type History struct {
 	mu    sync.Mutex
 	start time.Time
+	last  atomic.Int64 // the latest value Now returned
 	ops   []Op
 }
 
 // NewHistory starts the scenario clock.
 func NewHistory() *History { return &History{start: time.Now()} }
 
-// Now is the time since the scenario started, in ns (monotonic).
-func (h *History) Now() int64 { return int64(time.Since(h.start)) }
+// Now is the time since the scenario started, in ns (monotonic). No two
+// calls return the same value, and a later call returns a larger one: some
+// clocks (Windows) tick so coarsely that dozens of operations would share a
+// timestamp, which makes them all look concurrent. The checker then accepts
+// more than it should and can take exponential time. The order of the calls
+// to Now is itself a real-time order, so breaking ties by it is sound.
+func (h *History) Now() int64 {
+	for {
+		last := h.last.Load()
+		now := max(int64(time.Since(h.start)), last+1)
+		if h.last.CompareAndSwap(last, now) {
+			return now
+		}
+	}
+}
 
 // Add records a finished (or pending) operation.
 func (h *History) Add(op Op) {

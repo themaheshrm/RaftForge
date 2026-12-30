@@ -32,6 +32,7 @@ var ErrSnapshotAhead = errors.New("raft: snapshot index beyond lastApplied")
 type snapTransfer struct {
 	index, term uint64 // LastIncludedIndex/Term of the snapshot being sent
 	data        []byte
+	config      []byte // the configuration as of index
 	offset      uint64 // next byte to send
 }
 
@@ -52,12 +53,14 @@ func (c *core) takeSnapshot(index uint64, data []byte) error {
 		return fmt.Errorf("%w: %d > %d", ErrSnapshotAhead, index, c.lastApplied)
 	}
 	term := c.termAt(index)
-	snap := Snapshot{LastIncludedIndex: index, LastIncludedTerm: term, Data: cloneBytes(data)}
+	conf, _ := c.configAt(index)
+	snap := Snapshot{LastIncludedIndex: index, LastIncludedTerm: term, Data: cloneBytes(data), Config: encodeConfiguration(conf)}
 	if err := c.store.SaveSnapshot(snap); err != nil {
 		panic(fatalError{err})
 	}
 	c.resetLog(index, term, c.entriesAfterSnapshot(index, term))
-	c.snapData = snap.Data
+	c.snapData, c.snapConf = snap.Data, conf
+	c.reloadConfig()
 	return nil
 }
 
@@ -69,7 +72,7 @@ func (c *core) sendSnapshot(to NodeID) {
 	}
 	tr := c.snapSend[to]
 	if tr == nil {
-		tr = &snapTransfer{index: c.snapIndex, term: c.snapTerm, data: c.snapData}
+		tr = &snapTransfer{index: c.snapIndex, term: c.snapTerm, data: c.snapData, config: encodeConfiguration(c.snapConf)}
 		c.snapSend[to] = tr
 	}
 	end := min(tr.offset+uint64(c.cfg.SnapshotChunkSize), uint64(len(tr.data)))
@@ -81,6 +84,7 @@ func (c *core) sendSnapshot(to NodeID) {
 		Offset:            tr.offset,
 		Data:              cloneBytes(tr.data[tr.offset:end]),
 		Done:              end == uint64(len(tr.data)),
+		Config:            tr.config,
 		round:             c.readRound,
 	}})
 }
@@ -92,6 +96,11 @@ func (c *core) handleInstallSnapshotReply(from NodeID, args *InstallSnapshotArgs
 	if c.role != Leader || args.Term != c.currentTerm {
 		return
 	}
+	if _, ok := c.nextIndex[from]; !ok {
+		return // removed since we sent to it
+	}
+	c.lastAck[from] = c.now
+	defer c.startDeferredRound()
 	c.ackRound(from, args.round) // a current-term reply confirms leadership
 	c.replied(from)
 	tr := c.snapSend[from]
@@ -102,8 +111,9 @@ func (c *core) handleInstallSnapshotReply(from NodeID, args *InstallSnapshotArgs
 		delete(c.snapSend, from)
 		c.matchIndex[from] = max(c.matchIndex[from], args.LastIncludedIndex)
 		c.nextIndex[from] = max(c.nextIndex[from], args.LastIncludedIndex+1)
+		c.advanceCatchUp(from)
 		c.advanceCommitIndex()
-		if c.nextIndex[from] <= c.lastIndex() {
+		if c.role == Leader && c.nextIndex[from] <= c.lastIndex() {
 			c.sendAppend(from) // continue with the entries after the snapshot
 		}
 		return
@@ -172,7 +182,11 @@ func (c *core) handleInstallSnapshot(args *InstallSnapshotArgs) *InstallSnapshot
 	// Fig13/InstallSnapshot.5: "Save snapshot file, discard any existing or
 	// partial snapshot with a smaller index". Storage applies rules 6–7 to
 	// the stored log itself, after the snapshot is durable.
-	snap := Snapshot{LastIncludedIndex: in.index, LastIncludedTerm: in.term, Data: in.buf}
+	conf := c.snapConf
+	if len(args.Config) > 0 {
+		conf = mustDecodeConfiguration(args.Config)
+	}
+	snap := Snapshot{LastIncludedIndex: in.index, LastIncludedTerm: in.term, Data: in.buf, Config: encodeConfiguration(conf)}
 	if err := c.store.SaveSnapshot(snap); err != nil {
 		panic(fatalError{err})
 	}
@@ -180,7 +194,8 @@ func (c *core) handleInstallSnapshot(args *InstallSnapshotArgs) *InstallSnapshot
 	// term as snapshot's last included entry, retain log entries following
 	// it and reply". 7: "Discard the entire log" otherwise.
 	c.resetLog(in.index, in.term, c.entriesAfterSnapshot(in.index, in.term))
-	c.snapData = in.buf
+	c.snapData, c.snapConf = in.buf, conf
+	c.reloadConfig()
 	c.incoming = nil
 	// Fig13/InstallSnapshot.8: "Reset state machine using snapshot contents".
 	c.commitIndex = max(c.commitIndex, in.index)

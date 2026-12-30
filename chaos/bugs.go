@@ -58,6 +58,9 @@ func (b InMemBackend) Name() string { return "in-memory" }
 func (b InMemBackend) Start(sc Scenario) (Cluster, error) {
 	o := b.Options
 	o.Nodes, o.Seed, o.PreVote = sc.Nodes, sc.Seed, sc.PreVote
+	if sc.Membership {
+		o.Spares = Spares
+	}
 	return NewInMem(o)
 }
 

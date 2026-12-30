@@ -1,7 +1,6 @@
-// Operator API: what raftctl status and raftctl leader show. Every call is
-// answered from the local node only; nothing goes through Raft, so the
-// answers are point-in-time and may disagree between nodes during an
-// election.
+// Operator API. Status is answered from the local node only; nothing goes
+// through Raft, so answers are point-in-time and may disagree between nodes
+// during an election. ChangeMembership is served by the leader alone.
 syntax = "proto3";
 
 package raftkv.admin.v1;
@@ -10,6 +9,29 @@ option go_package = "github.com/themaheshrm/RaftForge/proto/adminpb";
 
 service Admin {
   rpc Status(StatusRequest) returns (StatusResponse);
+  // Makes one single-server membership change and returns once it is
+  // committed. Errors: FAILED_PRECONDITION (not the leader), UNAVAILABLE
+  // (retry: not ready, change in progress, learner behind, or leadership
+  // lost, in which case repeating the same change is safe),
+  // INVALID_ARGUMENT.
+  rpc ChangeMembership(ChangeMembershipRequest) returns (ChangeMembershipResponse);
+}
+
+enum MembershipOp {
+  MEMBERSHIP_OP_UNSPECIFIED = 0;
+  MEMBERSHIP_OP_ADD_LEARNER = 1;
+  MEMBERSHIP_OP_PROMOTE = 2;
+  MEMBERSHIP_OP_REMOVE = 3;
+}
+
+message ChangeMembershipRequest {
+  MembershipOp op = 1;
+  string id = 2;
+  string addr = 3; // ADD_LEARNER: the new server's gRPC address
+}
+
+message ChangeMembershipResponse {
+  uint64 config_index = 1;
 }
 
 enum Role {
@@ -24,7 +46,8 @@ message StatusRequest {}
 
 message Member {
   string id = 1;
-  string addr = 2; // as configured on this node; empty if unknown
+  string addr = 2; // from the configuration or this node's flags; may be empty
+  bool learner = 3;
 }
 
 message StatusResponse {

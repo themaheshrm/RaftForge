@@ -10,8 +10,18 @@ import (
 type Config struct {
 	// ID is this node's identity. It must appear in Peers.
 	ID NodeID
-	// Peers is the full static membership, including ID.
+	// Peers is the membership the cluster was bootstrapped with, including
+	// ID. Every one of them votes. It only matters until the log or a
+	// snapshot holds a configuration (membership.go); after that, theirs
+	// wins and Peers is ignored.
 	Peers []NodeID
+	// Addrs optionally gives the bootstrap members' addresses, which are
+	// recorded in configurations for the transport of servers added later.
+	Addrs map[NodeID]string
+	// Join starts a server that is to be added to a running cluster: it
+	// knows no configuration, so it starts no elections until a leader has
+	// replicated one to it. Peers must be empty.
+	Join bool
 
 	// Each election timeout is drawn uniformly from
 	// [ElectionTimeoutMin, ElectionTimeoutMax) every time the timer is reset
@@ -43,6 +53,18 @@ type Config struct {
 	// one fsync and one AppendEntries per follower instead of one each.
 	// Zero means 256; 1 disables batching.
 	MaxProposalBatch int
+	// MaxReadBatch caps how many queued ReadIndex calls share one
+	// heartbeat round. Zero means 256; 1 gives every read its own round.
+	MaxReadBatch int
+	// MaxInflightAppends is how many AppendEntries carrying entries the
+	// leader may have unacknowledged per follower (pipelining, thesis
+	// §10.2.1; pipeline.go). Zero means 1: wait for each reply.
+	MaxInflightAppends int
+	// GroupSync makes the event loop handle every input already waiting
+	// before it fsyncs, once, and only then release replies and messages.
+	// It needs a Storage that implements BatchStorage; otherwise it has no
+	// effect.
+	GroupSync bool
 
 	// LeaseReads lets a leader answer ReadIndex without a heartbeat round
 	// while it holds a lease (thesis §6.4.1): after a majority acks a round
@@ -97,7 +119,10 @@ func (c *Config) Validate() error {
 		}
 		seen[p] = true
 	}
-	if c.ID != None && !seen[c.ID] {
+	if c.Join && len(c.Peers) > 0 {
+		add("Peers must be empty when Join is set")
+	}
+	if c.ID != None && !c.Join && !seen[c.ID] {
 		add("ID %q is not in Peers", c.ID)
 	}
 
@@ -134,6 +159,13 @@ func (c *Config) Validate() error {
 		add("MaxProposalBatch must be >= 0, got %d", c.MaxProposalBatch)
 	}
 
+	if c.MaxReadBatch < 0 {
+		add("MaxReadBatch must be >= 0, got %d", c.MaxReadBatch)
+	}
+	if c.MaxInflightAppends < 0 {
+		add("MaxInflightAppends must be >= 0, got %d", c.MaxInflightAppends)
+	}
+
 	if c.Clock == nil {
 		add("Clock must be set")
 	}
@@ -162,6 +194,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxProposalBatch == 0 {
 		c.MaxProposalBatch = 256
+	}
+	if c.MaxReadBatch == 0 {
+		c.MaxReadBatch = 256
+	}
+	if c.MaxInflightAppends == 0 {
+		c.MaxInflightAppends = 1
 	}
 	if c.SnapshotChunkSize == 0 {
 		c.SnapshotChunkSize = 64 << 10

@@ -11,6 +11,9 @@ type Snapshot struct {
 	LastIncludedIndex uint64
 	LastIncludedTerm  uint64
 	Data              []byte
+	// Config is the encoded configuration as of LastIncludedIndex. Empty in
+	// snapshots written before membership changes existed.
+	Config []byte
 }
 
 // PersistentState is everything Load returns after a restart.
@@ -60,4 +63,17 @@ type Storage interface {
 
 	// Load returns the persisted state; a fresh store returns the zero value.
 	Load() (PersistentState, error)
+}
+
+// BatchStorage is a Storage that can make several appends durable with one
+// fsync (Config.GroupSync).
+type BatchStorage interface {
+	Storage
+	// BeginBatch lets AppendLog return before its entries are durable,
+	// until the next Sync. Every other method still first makes pending
+	// entries durable.
+	BeginBatch()
+	// Sync makes everything appended since BeginBatch durable and ends the
+	// batch.
+	Sync() error
 }

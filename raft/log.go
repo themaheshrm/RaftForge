@@ -93,8 +93,13 @@ func (c *core) appendLocal(entries ...LogEntry) {
 		panic(fatalError{err})
 	}
 	c.log = append(c.log, entries...)
+	configs := false
 	for _, e := range entries {
 		c.logBytes += entrySize(e)
+		configs = configs || e.Type == EntryConfig
+	}
+	if configs {
+		c.reloadConfig() // in force from now, committed or not (§4.1)
 	}
 }
 
@@ -115,6 +120,9 @@ func (c *core) truncateFrom(from uint64) {
 	}
 	clear(c.log[p:]) // drop references to the removed entries' data
 	c.log = c.log[:p]
+	if c.confIndex >= from {
+		c.reloadConfig() // back to the previous configuration
+	}
 }
 
 // entriesAfterSnapshot applies Fig13/InstallSnapshot.6–7 to the in-memory

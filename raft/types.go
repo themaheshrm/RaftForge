@@ -19,6 +19,9 @@ const (
 	// (§5.4.2 / Figure 8) and ReadIndex has a current-term commit point.
 	// It is never delivered to the state machine.
 	EntryNoop
+	// EntryConfig holds a whole cluster configuration (membership.go). It
+	// takes effect when appended and is never delivered to the state machine.
+	EntryConfig
 )
 
 func (t EntryType) String() string {
@@ -27,6 +30,8 @@ func (t EntryType) String() string {
 		return "Normal"
 	case EntryNoop:
 		return "Noop"
+	case EntryConfig:
+		return "Config"
 	default:
 		return "Unknown"
 	}
@@ -121,6 +126,8 @@ type InstallSnapshotArgs struct {
 	Offset            uint64 // byte offset where chunk is positioned in the snapshot file
 	Data              []byte // raw bytes of the snapshot chunk, starting at offset
 	Done              bool   // true if this is the last chunk
+	// Config is the encoded configuration as of LastIncludedIndex (§4.1).
+	Config []byte
 
 	round uint64 // leader's heartbeat round (read.go); local only, like AppendEntriesArgs.round
 }
@@ -188,6 +195,7 @@ func (a *InstallSnapshotArgs) Clone() *InstallSnapshotArgs {
 	}
 	c := *a
 	c.Data = cloneBytes(a.Data)
+	c.Config = cloneBytes(a.Config)
 	return &c
 }
 

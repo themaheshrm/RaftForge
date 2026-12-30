@@ -59,3 +59,36 @@ func TestOneAppendOutstandingPerFollower(t *testing.T) {
 		t.Fatalf("heartbeat sent %d messages to b, want 1", n)
 	}
 }
+
+// Heartbeats and read rounds sent while entries are outstanding must not
+// resend them: each copy's reply would release the window again and start
+// another stream of duplicates, until replication collapses under them.
+func TestHeartbeatsDoNotMultiplyMessagesInFlight(t *testing.T) {
+	t.Parallel()
+	m := newManualNet(t, three)
+	for _, id := range three {
+		m.cores[id].cfg.MaxEntriesPerAppend = 1
+	}
+	if !m.elect("a", "b", "c") {
+		t.Fatal("a not elected")
+	}
+	a, b := m.cores["a"], m.cores["b"]
+	a.now = a.now.Add(a.cfg.RPCTimeout)
+	for _, cmd := range []string{"x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8"} {
+		a.propose([]byte(cmd))
+	}
+	inFlight := appendsTo(a.takeOutbox(), "b")
+	for range 5 {
+		a.broadcastAppend() // a heartbeat overlaps the entries in flight
+		inFlight = append(inFlight, appendsTo(a.takeOutbox(), "b")...)
+		var next []*AppendEntriesArgs
+		for _, ae := range inFlight {
+			a.handleAppendEntriesReply("b", ae, b.handleAppendEntries(ae))
+			next = append(next, appendsTo(a.takeOutbox(), "b")...)
+		}
+		inFlight = next
+		if len(inFlight) > 1 {
+			t.Fatalf("%d messages in flight to b, want at most 1", len(inFlight))
+		}
+	}
+}

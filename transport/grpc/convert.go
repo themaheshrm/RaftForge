@@ -33,17 +33,25 @@ func entriesFromPB(in []*raftpb.LogEntry) []raft.LogEntry {
 }
 
 func entryTypeToPB(t raft.EntryType) raftpb.EntryType {
-	if t == raft.EntryNoop {
+	switch t {
+	case raft.EntryNoop:
 		return raftpb.EntryType_ENTRY_TYPE_NOOP
+	case raft.EntryConfig:
+		return raftpb.EntryType_ENTRY_TYPE_CONFIG
+	default:
+		return raftpb.EntryType_ENTRY_TYPE_NORMAL
 	}
-	return raftpb.EntryType_ENTRY_TYPE_NORMAL
 }
 
 func entryTypeFromPB(t raftpb.EntryType) raft.EntryType {
-	if t == raftpb.EntryType_ENTRY_TYPE_NOOP {
+	switch t {
+	case raftpb.EntryType_ENTRY_TYPE_NOOP:
 		return raft.EntryNoop
+	case raftpb.EntryType_ENTRY_TYPE_CONFIG:
+		return raft.EntryConfig
+	default:
+		return raft.EntryNormal
 	}
-	return raft.EntryNormal
 }
 
 func requestVoteToPB(a *raft.RequestVoteArgs) *raftpb.RequestVoteRequest {
@@ -97,14 +105,14 @@ func appendEntriesReplyFromPB(r *raftpb.AppendEntriesResponse) *raft.AppendEntri
 func installSnapshotToPB(a *raft.InstallSnapshotArgs) *raftpb.InstallSnapshotChunk {
 	return &raftpb.InstallSnapshotChunk{
 		Term: a.Term, LeaderId: string(a.LeaderID), LastIncludedIndex: a.LastIncludedIndex,
-		LastIncludedTerm: a.LastIncludedTerm, Offset: a.Offset, Data: a.Data, Done: a.Done,
+		LastIncludedTerm: a.LastIncludedTerm, Offset: a.Offset, Data: a.Data, Done: a.Done, Config: a.Config,
 	}
 }
 
 func installSnapshotFromPB(r *raftpb.InstallSnapshotChunk) *raft.InstallSnapshotArgs {
 	return &raft.InstallSnapshotArgs{
 		Term: r.GetTerm(), LeaderID: raft.NodeID(r.GetLeaderId()), LastIncludedIndex: r.GetLastIncludedIndex(),
-		LastIncludedTerm: r.GetLastIncludedTerm(), Offset: r.GetOffset(), Data: r.GetData(), Done: r.GetDone(),
+		LastIncludedTerm: r.GetLastIncludedTerm(), Offset: r.GetOffset(), Data: r.GetData(), Done: r.GetDone(), Config: r.GetConfig(),
 	}
 }
 

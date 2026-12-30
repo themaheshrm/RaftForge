@@ -86,11 +86,54 @@ func (c *core) requestReads(ids []uint64) {
 		}
 		return
 	}
-	c.broadcastAppend() // a new round, sent after these reads arrived
+	if n := len(c.reads); c.cfg.MaxReadBatch > 1 && n > 0 && c.reads[n-1].round >= c.readRound && c.roundInFlight() {
+		// ReadIndex batching: wait for the NEXT round, which starts when
+		// this one returns (startDeferredRound) and then confirms everything
+		// that queued meanwhile. It must be a later round: this one may have
+		// been sent before these reads arrived.
+		for _, id := range ids {
+			c.reads = append(c.reads, pendingRead{id: id, round: c.readRound + 1, since: c.now})
+		}
+		return
+	}
+	c.confirmRound() // a new round, sent after these reads arrived
 	for _, id := range ids {
 		c.reads = append(c.reads, pendingRead{id: id, round: c.readRound, since: c.now})
 	}
 	c.checkReads() // a single-node cluster confirms immediately
+}
+
+// roundInFlight reports whether the latest round still awaits its majority.
+// After a heartbeat interval it is presumed lost.
+func (c *core) roundInFlight() bool {
+	s := c.roundSent[c.readRound%readRingSize]
+	return s.round == c.readRound && c.quorumRound() < c.readRound && c.now.Sub(s.at) < c.cfg.HeartbeatInterval
+}
+
+// startDeferredRound starts the round that reads are waiting for, once the
+// one before it has returned. Leader only.
+func (c *core) startDeferredRound() {
+	if c.role != Leader || len(c.reads) == 0 || c.reads[len(c.reads)-1].round <= c.readRound || c.roundInFlight() {
+		return
+	}
+	c.confirmRound()
+	c.checkReads()
+}
+
+// confirmRound starts a heartbeat round for reads. A follower with entries
+// outstanding gets an empty AppendEntries: confirming leadership needs no
+// log data, and resending the entries would only delay the answer.
+func (c *core) confirmRound() {
+	c.startRound()
+	for _, p := range c.peers {
+		s, waiting := c.outstanding[p]
+		if pr := c.progress(p); (pr == nil || !pr.replicating) && waiting && s.last > 0 &&
+			c.now.Before(s.at.Add(c.cfg.RPCTimeout)) && c.nextIndex[p] > c.snapIndex {
+			c.sendEntries(p, c.nextIndex[p]-1, c.nextIndex[p]-1)
+			continue
+		}
+		c.forceAppend(p)
+	}
 }
 
 // ackRound records that `from` acknowledged our leadership in this term
@@ -104,14 +147,22 @@ func (c *core) ackRound(from NodeID, round uint64) {
 
 // quorumRound is the highest round a majority (us included) has acked.
 func (c *core) quorumRound() uint64 {
-	rounds := make([]uint64, 0, len(c.peers)+1)
-	rounds = append(rounds, c.readRound) // we always "ack" our own rounds
-	for _, p := range c.peers {
-		rounds = append(rounds, c.ackedRound[p])
+	rounds := make([]uint64, 0, len(c.conf.Members))
+	for _, m := range c.conf.Members {
+		switch {
+		case m.Learner:
+		case m.ID == c.id:
+			rounds = append(rounds, c.readRound) // we always "ack" our own rounds
+		default:
+			rounds = append(rounds, c.ackedRound[m.ID])
+		}
+	}
+	if len(rounds) == 0 {
+		return 0
 	}
 	slices.Sort(rounds)
 	slices.Reverse(rounds)
-	return rounds[(len(c.peers)+1)/2] // the majority-th highest
+	return rounds[len(rounds)/2] // the majority-th highest
 }
 
 // readPoint is the read index handed to the state machine: commitIndex,
@@ -129,7 +180,9 @@ func (c *core) readPoint() uint64 {
 }
 
 func (c *core) currentTermCommitted() bool {
-	return c.commitIndex > c.snapIndex && c.termAt(c.commitIndex) == c.currentTerm
+	// commitIndex may equal snapIndex (snapshot taken at the commit point);
+	// termAt answers that from snapTerm.
+	return c.commitIndex >= c.snapIndex && c.termAt(c.commitIndex) == c.currentTerm
 }
 
 // checkReads answers confirmed reads and renews the lease.
@@ -139,7 +192,7 @@ func (c *core) checkReads() {
 	}
 	q := c.quorumRound()
 	if c.cfg.LeaseReads {
-		if s := c.roundSent[q%readRingSize]; s.round == q && !s.at.IsZero() {
+		if s := c.roundSent[q%readRingSize]; s.round == q && q >= c.leaseFloor && !s.at.IsZero() {
 			if until := s.at.Add(c.cfg.leaseDuration()); until.After(c.leaseUntil) {
 				c.leaseUntil = until
 			}

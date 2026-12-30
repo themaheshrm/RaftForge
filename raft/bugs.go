@@ -18,10 +18,14 @@ const (
 	// vote, so a server that restarts can vote twice in one term
 	// (Fig. 2: votedFor is persistent state).
 	BugForgetVote Bug = "forget-vote"
+	// BugEarlyConfig drops the fix for the single-server membership bug: a
+	// leader may change the configuration before it has committed an entry
+	// of its own term (membership.go, rule 2).
+	BugEarlyConfig Bug = "early-config"
 )
 
 // Bugs lists every Bug.
-var Bugs = []Bug{BugCommitOldTerm, BugForgetVote}
+var Bugs = []Bug{BugCommitOldTerm, BugForgetVote, BugEarlyConfig}
 
 // ErrBugsDisabled is returned by InjectBug in normal builds.
 var ErrBugsDisabled = errors.New("raft: bugs can only be injected in binaries built with -tags raftbugs")

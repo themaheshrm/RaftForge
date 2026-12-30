@@ -68,6 +68,8 @@ type simOpts struct {
 	maxEntries int // MaxEntriesPerAppend (0 = default)
 	snapEvery  int // snapshot after this many applied entries (0 = never)
 	chunkSize  int // SnapshotChunkSize (0 = default)
+	spares     int // servers started with Config.Join, not yet members
+	inflight   int // MaxInflightAppends (0 = default, no pipelining)
 }
 
 func defaultSimOpts(n int, seed uint64) simOpts {
@@ -88,17 +90,20 @@ func newSim(t testing.TB, o simOpts) *sim {
 		committed: map[uint64]uint64{}, applied: map[NodeID][]ApplyMsg{}, lastCommit: map[NodeID]uint64{},
 		snapEvery: o.snapEvery, installs: map[NodeID]int{},
 	}
-	for i := range o.n {
+	for i := range o.n + o.spares {
 		s.ids = append(s.ids, NodeID(fmt.Sprintf("n%d", i+1)))
 	}
 	for i, id := range s.ids {
 		cfg := &Config{
-			ID: id, Peers: s.ids,
+			ID: id, Peers: s.ids[:o.n],
 			ElectionTimeoutMin: o.emin, ElectionTimeoutMax: o.emax, HeartbeatInterval: o.hb,
 			PreVote: o.preVote,
 			Clock:   NewFakeClock(simEpoch), // unused by core; satisfies Validate
 			Rand:    rand.New(rand.NewPCG(o.seed, uint64(i)+1)),
 			Storage: NewMemoryStorage(), Transport: stubTransport{},
+		}
+		if i >= o.n {
+			cfg.Peers, cfg.Join = nil, true
 		}
 		if err := cfg.Validate(); err != nil {
 			t.Fatal(err)
@@ -107,6 +112,7 @@ func newSim(t testing.TB, o simOpts) *sim {
 			cfg.MaxEntriesPerAppend = o.maxEntries
 		}
 		cfg.SnapshotChunkSize = o.chunkSize
+		cfg.MaxInflightAppends = o.inflight
 		*cfg = cfg.withDefaults()
 		s.cfgs[id] = cfg
 		s.stores[id] = cfg.Storage.(*MemoryStorage)

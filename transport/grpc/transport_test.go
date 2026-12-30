@@ -432,3 +432,29 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestUpdatePeersAddsMovesAndRemoves(t *testing.T) {
+	t.Parallel()
+	h := newFakeHandler()
+	a, b := servePeer(t, h, ""), servePeer(t, h, "")
+	tr := newTransport(t, grpctransport.Config{ID: "self"})
+	call := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := tr.RequestVote(ctx, "p", &raft.RequestVoteArgs{Term: 1})
+		return err
+	}
+	if err := call(); !errors.Is(err, grpctransport.ErrUnknownPeer) {
+		t.Fatalf("before adding: %v", err)
+	}
+	for _, addr := range []string{a.addr, "", b.addr} { // add, keep, move
+		tr.UpdatePeers([]raft.Member{{ID: "self", Addr: "ignored:1"}, {ID: "p", Addr: addr}})
+		if err := call(); err != nil {
+			t.Fatalf("addr %q: %v", addr, err)
+		}
+	}
+	tr.UpdatePeers(nil)
+	if err := call(); !errors.Is(err, grpctransport.ErrUnknownPeer) {
+		t.Fatalf("after removing: %v", err)
+	}
+}

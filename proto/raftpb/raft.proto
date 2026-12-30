@@ -19,6 +19,7 @@ service Raft {
 enum EntryType {
   ENTRY_TYPE_NORMAL = 0; // client command
   ENTRY_TYPE_NOOP = 1;   // leader's start-of-term no-op (§8)
+  ENTRY_TYPE_CONFIG = 2; // cluster configuration (thesis §4.1)
 }
 
 message LogEntry {
@@ -68,6 +69,7 @@ message InstallSnapshotChunk {
   uint64 offset = 5; // byte offset of data within the snapshot
   bytes data = 6;
   bool done = 7;     // true on the last chunk
+  bytes config = 8;  // encoded configuration as of last_included_index
 }
 
 message InstallSnapshotResponse {

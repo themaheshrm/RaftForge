@@ -33,8 +33,10 @@ of code, and the code cites the rule.
 - [Repository layout](#repository-layout)
 - [Getting started](#getting-started)
 - [Running a cluster](#running-a-cluster)
+- [Changing membership](#changing-membership)
 - [Testing](#testing)
 - [Chaos testing](#chaos-testing)
+- [Performance](#performance)
 - [Limitations](#limitations)
 - [The contracts](#the-contracts)
 - [Client API](#client-api)
@@ -213,6 +215,7 @@ n2 (localhost:7002) term 2, confirmed, 3/3 endpoints agree
 | `del <key>` | Deletes a key. |
 | `status` | Every endpoint's ID, role, term, leader, last/commit/applied/snapshot index; exits 1 if any endpoint is unreachable. `--json` for the full Admin status, including the leader's per-follower `match_index`. |
 | `leader` | The leader of the newest term any endpoint knows, and whether it confirmed that itself. A deposed leader that has not noticed yet reports an older term, so it loses. |
+| `member list\|add\|promote\|remove` | [Changing membership](#changing-membership). |
 
 Endpoints come from `--endpoints` or `RAFTCTL_ENDPOINTS`, as `host:port` or
 `id=host:port`. raftctl asks each endpoint for its node ID (Admin API), so
@@ -220,6 +223,70 @@ it can follow `NOT_LEADER` hints even when the addresses nodes use among
 themselves (`n1:7000` inside Docker) are not reachable from where it runs.
 Every `put`/`del` opens a new client session (one log entry); use the Go
 `client` package for real workloads.
+
+## Changing membership
+
+```sh
+raftkv --join --id n4 --peers n4=host4:7000 ...   # start the new server
+raftctl member add n4 host4:7000                  # as a learner
+raftctl member promote n4                         # waits until it has caught up
+raftctl member remove n2                          # the leader may remove itself
+raftctl member list
+```
+
+Keep the leader, or enough members to find it, in `--endpoints`. A removed
+server can be stopped. Do not give a new server the ID of an old one unless
+it also has the old one's data directory: an empty store would forget a
+vote that ID had cast.
+
+The protocol is the single-server change of thesis §4.1
+([`raft/membership.go`](raft/membership.go)):
+
+- The configuration is a log entry holding the whole member list. A server
+  uses the latest one in its log **as soon as it is appended**, committed or
+  not, and reverts if the entry is truncated. Snapshots carry it.
+- One voter changes at a time, so any majority of the old configuration
+  overlaps any majority of the new one.
+- A new server is first a **learner** (§4.2.1): replicated to, but with no
+  vote and no weight in any majority. `promote` is refused until it completes
+  a replication round in under an election timeout.
+- A leader that removes itself keeps leading, without counting itself, until
+  the change commits, then steps down (§4.2.2).
+- A removed server may never learn of it and campaign for ever. While there
+  is a working leader, servers ignore vote requests from non-voters (§4.2.3).
+
+### The bug found after the thesis
+
+The overlap argument holds between a configuration and the next. It says
+nothing about two *competing* next configurations. Diego Ongaro reported the
+resulting safety bug on raft-dev in 2015. Voters S1–S4, learner S5:
+
+1. S1 leads term 1 and appends D, "promote S5". Only S5 receives it.
+2. S2 leads term 2 (votes from S3 and S4), appends E, "remove S1", and
+   commits it with E's majority {S2, S3}.
+3. S1 campaigns again. Under D, {S1, S4, S5} is a majority of five and S1's
+   log beats S4's. S1 wins and overwrites E, a **committed** entry.
+
+D and E are each one server from the old configuration but two from each
+other, so their majorities need not intersect.
+
+**The fix:** a leader must commit an entry of its own term (the no-op it
+appends on election) before it appends any configuration change. S2 then
+needs three of {S1…S4} for its no-op, which puts a term-2 entry on S4. S4
+now refuses S1, whose log ends in term 1, so D can never win.
+
+`raft.TestMembershipNoopRule` replays this and shows the change refused.
+`raft.TestMembershipBugWithoutNoopRule` (`-tags raftbugs`) turns the rule
+off with the `early-config` bug and watches a committed entry get
+overwritten. It is scripted, not part of the chaos bug runs: random faults
+are very unlikely to line up this sequence.
+
+| Test | What it shows |
+|---|---|
+| `raft.TestMembershipChurnSim` | 200 seeds of adds, promotions and removals (leaders included) with crashes, partitions, loss and snapshots; safety invariants checked after every event, and the cluster converges when healed. |
+| `chaos.TestMembershipUnderChaosIsLinearizable` | The same churn on real nodes under client load while every chaos fault runs; every history checked with Porcupine. |
+| `cmd/raftctl.TestMemberAddPromoteRemoveLeader` | Over gRPC: grow a three-node cluster to four with `raftctl`, then remove its leader. |
+| `raft/membership_test.go` | Each rule on its own: append and truncation, one change at a time, learners, leader removal, disruption, snapshots. |
 
 ### Configuration
 
@@ -695,8 +762,30 @@ reruns may differ.
   in-memory only.
 
 
+## Performance
+
+`bench/` holds closed-loop and open-loop load generators with HDR latency
+histograms. Median of 3 runs, all nodes on one Windows laptop, 64 clients,
+128-byte values; "before" is every optimization off:
+
+| ops/s, before → all on (pipelining off) | 3 nodes | 5 nodes |
+|---|---|---|
+| 100% writes | 401 → 4,628 | 260 → 3,240 |
+| 50% reads | 694 → 2,743 | 390 → 3,424 |
+| 100% reads | 1,556 → 5,098 | 1,636 → 6,196 |
+
+The baselines are unstable on this machine, so read the ratios as rough.
+[bench/README.md](bench/README.md) has the per-optimization results, the
+caveats and the pprof hotspots.
+
 ## Limitations
 
+- Membership changes under chaos run on the in-memory backend only; the
+  compose cluster has a fixed set of containers.
+- No leadership transfer: removing the leader leaves the cluster without one
+  for about an election timeout.
+- A removed server is not told it was removed. It keeps campaigning until it
+  is stopped; the others ignore it while they have a leader.
 - Docker scenarios share one long-running cluster (unique key prefixes per
   scenario), so state accumulates and a failure may depend on earlier
   scenarios. The harness does not wipe the cluster, and `make chaos-docker`
@@ -739,7 +828,9 @@ result instead of applying it twice. Responses carry a status:
 | `SESSION_EXPIRED` | Session evicted; exactly-once no longer guaranteed. | Register a new session. |
 
 The **Admin** service ([`proto/adminpb/admin.proto`](proto/adminpb/admin.proto),
-same port) has one RPC, `Status`: the node's ID, role, term, leader (ID
+same port) has two RPCs. `ChangeMembership` makes one change and returns once
+it is committed (leader only; see [Changing membership](#changing-membership)).
+`Status` gives the node's ID, role, term, leader (ID
 and address), last/commit/applied/snapshot index, log size, members,
 election counters, and on the leader each follower's `matchIndex`. It is
 answered from local state, not through Raft, so during an election nodes
@@ -762,7 +853,9 @@ its reply names the next offset.
 | 6 | Snapshots and chunked `InstallSnapshot` (sessions included), replication flow control | §7, Fig. 13 | ✅ done |
 | 7 | gRPC Raft transport (pools, lanes, backpressure, deadlines), `raftkv` binary, Docker Compose, `raftctl`, Prometheus metrics, pprof | — | ✅ done |
 | 8 | Chaos harness: concurrent clients, nemesis (crashes, partitions, latency, loss, pauses, clock skew, targeted faults), Porcupine checks; in-memory and Docker backends; three injected bugs caught | Fig. 8, §5.4 | ✅ done |
-| 9 | Load generator; *(optional)* CheckQuorum, single-server membership changes | §6, thesis §4 | ⏳ next |
+| 9 | Dynamic membership: single-server changes, learners, leader removal, `raftctl member`, membership churn under chaos | thesis §4 | ✅ done |
+| 10 | Performance: load generators, pipelining, group fsync, ReadIndex batching, pprof | thesis §10.2 | ✅ done |
+| — | *(optional)* CheckQuorum, leadership transfer | §6 | not started |
 
 Every phase is gated on `make race` (`-race -count=50`) passing in CI.
 

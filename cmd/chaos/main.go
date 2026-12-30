@@ -53,6 +53,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		out      = fs.String("out", "chaos-out", "directory for failed scenarios' artifacts")
 		checkTO  = fs.Duration("check-timeout", time.Minute, "Porcupine time limit per history")
 		compose  = fs.String("compose", "deploy/docker-compose.yml", "docker: compose file of the running cluster")
+		member   = fs.Bool("membership", false, "add and remove servers during each scenario (in-memory)")
 		quiet    = fs.Bool("q", false, "no per-scenario progress lines")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -79,7 +80,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		backend: *backend, compose: *compose, parallel: *parallel, quiet: *quiet,
 		options: chaos.Options{
 			Scenarios: *n, Seed: *seed, Nodes: *nodes, PreVote: *preVote, Duration: *duration, Clients: *clients, Keys: *keys,
-			Faults: fl, Bug: *bug, OutDir: *out, CheckTimeout: *checkTO, Args: rerun,
+			Faults: fl, Bug: *bug, Membership: *member, OutDir: *out, CheckTimeout: *checkTO, Args: rerun,
 		},
 	}, nil
 }
@@ -124,6 +125,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		b = ib
 	case "docker":
+		if o.Membership {
+			_, _ = fmt.Fprintln(stderr, "chaos: -membership is in-memory only")
+			return 2
+		}
 		if *bug != "" {
 			_, _ = fmt.Fprintln(stderr, "chaos: -bug is in-memory only (the image is built without -tags raftbugs)")
 			return 2

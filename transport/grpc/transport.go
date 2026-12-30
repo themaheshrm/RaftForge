@@ -158,22 +158,33 @@ func (c Config) withDefaults() Config {
 //
 // All methods are safe for concurrent use.
 type Transport struct {
-	cfg   Config
-	peers map[raft.NodeID]*peer
+	cfg  Config
+	opts []grpc.DialOption
+
+	mu      sync.RWMutex // guards peers and retired
+	peers   map[raft.NodeID]*peer
+	retired bool // Close has begun: no new peers
 
 	ctx    context.Context // cancelled by Close; parent of every RPC
 	cancel context.CancelFunc
 	closed sync.Once
-	wg     sync.WaitGroup // workers
+	wg     sync.WaitGroup // workers and the closers of removed peers
 }
 
-var _ raft.Transport = (*Transport)(nil)
+var (
+	_ raft.Transport   = (*Transport)(nil)
+	_ raft.PeerUpdater = (*Transport)(nil)
+)
 
 type peer struct {
 	id    raft.NodeID
 	addr  string
 	conns []*grpc.ClientConn
 	lanes [numLanes]*lane
+
+	ctx    context.Context // cancelled when the peer is removed or on Close
+	cancel context.CancelFunc
+	wg     sync.WaitGroup // this peer's workers
 }
 
 type lane struct {
@@ -225,29 +236,103 @@ func New(cfg Config) (*Transport, error) {
 	}, cfg.DialOptions...)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &Transport{cfg: cfg, peers: make(map[raft.NodeID]*peer, len(cfg.Peers)), ctx: ctx, cancel: cancel}
+	t := &Transport{cfg: cfg, opts: opts, peers: make(map[raft.NodeID]*peer, len(cfg.Peers)), ctx: ctx, cancel: cancel}
 	for _, id := range slices.Sorted(maps.Keys(cfg.Peers)) {
-		p := &peer{id: id, addr: cfg.Peers[id]}
-		for range cfg.ConnsPerPeer {
-			cc, err := grpc.NewClient(p.addr, opts...)
-			if err != nil {
-				t.peers[id] = p // so Close releases its conns too
-				_ = t.Close()
-				return nil, fmt.Errorf("grpctransport: peer %s (%s): %w", id, p.addr, err)
-			}
-			cc.Connect() // dial now: the first election should not pay for it
-			p.conns = append(p.conns, cc)
+		p, err := t.newPeer(id, cfg.Peers[id])
+		if err != nil {
+			_ = t.Close()
+			return nil, err
 		}
 		t.peers[id] = p
-		for l := range numLanes {
-			p.lanes[l] = &lane{q: make(chan *job, cfg.QueueDepth)}
-			for w := range cfg.Workers {
-				t.wg.Add(1)
-				go t.work(p, p.lanes[l], raftpb.NewRaftClient(p.conn(l, w)))
-			}
-		}
 	}
 	return t, nil
+}
+
+// newPeer opens the connection pool for one peer and starts its workers.
+func (t *Transport) newPeer(id raft.NodeID, addr string) (*peer, error) {
+	p := &peer{id: id, addr: addr}
+	for range t.cfg.ConnsPerPeer {
+		cc, err := grpc.NewClient(p.addr, t.opts...)
+		if err != nil {
+			_ = p.closeConns() // the dial error is the one to report
+			return nil, fmt.Errorf("grpctransport: peer %s (%s): %w", id, p.addr, err)
+		}
+		cc.Connect() // dial now: the first election should not pay for it
+		p.conns = append(p.conns, cc)
+	}
+	p.ctx, p.cancel = context.WithCancel(t.ctx)
+	for l := range numLanes {
+		p.lanes[l] = &lane{q: make(chan *job, t.cfg.QueueDepth)}
+		for w := range t.cfg.Workers {
+			t.wg.Add(1)
+			p.wg.Add(1)
+			go t.work(p, p.lanes[l], raftpb.NewRaftClient(p.conn(l, w)))
+		}
+	}
+	return p, nil
+}
+
+func (p *peer) closeConns() error {
+	var errs []error
+	for _, cc := range p.conns {
+		errs = append(errs, cc.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// UpdatePeers implements raft.PeerUpdater: it opens pools for new members,
+// reopens those whose address changed and drops the rest. A member without
+// an address keeps whatever it had. It does not block: connections are
+// dialled and torn down in the background. A peer whose address is not a
+// valid gRPC target is left out, so RPCs to it fail with ErrUnknownPeer.
+func (t *Transport) UpdatePeers(members []raft.Member) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.retired {
+		return
+	}
+	keep := make(map[raft.NodeID]bool, len(members))
+	for _, m := range members {
+		if m.ID == t.cfg.ID {
+			continue
+		}
+		keep[m.ID] = true
+		old := t.peers[m.ID]
+		if m.Addr == "" || old != nil && old.addr == m.Addr {
+			continue
+		}
+		p, err := t.newPeer(m.ID, m.Addr)
+		if err != nil {
+			continue
+		}
+		if old != nil {
+			t.drop(old)
+		}
+		t.peers[m.ID] = p
+	}
+	for id, p := range t.peers {
+		if !keep[id] {
+			t.drop(p)
+			delete(t.peers, id)
+		}
+	}
+}
+
+// drop stops p's workers and closes its connections in the background.
+func (t *Transport) drop(p *peer) {
+	p.cancel()
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		p.wg.Wait()
+		_ = p.closeConns() // nothing to do about it
+	}()
+}
+
+func (t *Transport) peer(id raft.NodeID) *peer {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.peers[id]
 }
 
 // conn picks the connection worker w of lane l uses.
@@ -263,12 +348,15 @@ func (p *peer) conn(l Lane, w int) *grpc.ClientConn {
 func (t *Transport) Close() error {
 	var errs []error
 	t.closed.Do(func() {
+		t.mu.Lock()
+		t.retired = true
+		t.mu.Unlock()
 		t.cancel()
 		t.wg.Wait()
+		t.mu.RLock()
+		defer t.mu.RUnlock()
 		for _, p := range t.peers {
-			for _, cc := range p.conns {
-				errs = append(errs, cc.Close())
-			}
+			errs = append(errs, p.closeConns())
 		}
 	})
 	return errors.Join(errs...)
@@ -324,7 +412,7 @@ func call[R any](ctx context.Context, t *Transport, to raft.NodeID, l Lane, meth
 	invoke func(context.Context, raftpb.RaftClient) (R, error),
 ) (R, error) {
 	var zero R
-	p := t.peers[to]
+	p := t.peer(to)
 	if p == nil {
 		return zero, fmt.Errorf("%w %q", ErrUnknownPeer, to)
 	}
@@ -358,18 +446,22 @@ func call[R any](ctx context.Context, t *Transport, to raft.NodeID, l Lane, meth
 		return r.reply.(R), nil
 	case <-ctx.Done():
 		return zero, ctx.Err()
-	case <-t.ctx.Done():
-		return zero, ErrClosed
+	case <-p.ctx.Done():
+		if t.ctx.Err() != nil {
+			return zero, ErrClosed
+		}
+		return zero, fmt.Errorf("%w %q: removed", ErrUnknownPeer, to)
 	}
 }
 
 // work runs one lane worker: it takes queued RPCs and sends them on rc.
 func (t *Transport) work(p *peer, ln *lane, rc raftpb.RaftClient) {
 	defer t.wg.Done()
+	defer p.wg.Done()
 	for {
 		var j *job
 		select {
-		case <-t.ctx.Done():
+		case <-p.ctx.Done():
 			return
 		case j = <-ln.q:
 		}
@@ -382,7 +474,7 @@ func (t *Transport) work(p *peer, ln *lane, rc raftpb.RaftClient) {
 		}
 		// Bound the RPC by Close as well as by the caller's deadline.
 		ctx, cancel := context.WithCancel(j.ctx)
-		stop := context.AfterFunc(t.ctx, cancel)
+		stop := context.AfterFunc(p.ctx, cancel)
 		ln.inflight.Add(1)
 		start := time.Now()
 		reply, err := j.invoke(ctx, rc)
@@ -415,6 +507,8 @@ type LaneStats struct {
 
 // Stats returns the state of every lane, ordered by peer, then lane.
 func (t *Transport) Stats() []LaneStats {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	out := make([]LaneStats, 0, len(t.peers)*int(numLanes))
 	for _, id := range slices.Sorted(maps.Keys(t.peers)) {
 		p := t.peers[id]

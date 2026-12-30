@@ -39,7 +39,7 @@ else
   PROTOC_ARCH := x86_64
 endif
 
-.PHONY: all test race lint fmt vet proto proto-check tools ci clean build docker up3 up5 down chaos chaos-bugs chaos-docker
+.PHONY: all test race lint fmt vet proto proto-check tools ci clean build docker up3 up5 down chaos chaos-membership chaos-bugs chaos-docker bench bench-profile
 
 all: lint test
 
@@ -65,9 +65,25 @@ BUG_SCENARIOS   ?= 200
 COMPOSE_FILE    ?= deploy/docker-compose.yml
 DOCKER_SCENARIOS ?= 5
 
+# Before/after every optimization, 3 and 5 nodes (~35 min, quiet machine;
+# the charts need python with matplotlib). Writes bench/results/.
+bench:
+	$(GO) build -o $(BIN)/ ./cmd/raftkv
+	$(GO) run ./cmd/bench suite -raftkv $(BIN)/raftkv$(shell $(GO) env GOEXE)
+	python3 bench/plot.py bench/results
+
+# Leader CPU profiles under write and read load.
+bench-profile:
+	$(GO) build -o $(BIN)/ ./cmd/raftkv
+	$(GO) run ./cmd/bench profile -raftkv $(BIN)/raftkv$(shell $(GO) env GOEXE)
+
 # In-memory: every fault, seeded scenarios, all CPUs. Exit 1 on a violation.
 chaos:
 	$(GO) run ./cmd/chaos -scenarios $(SCENARIOS) -q $(CHAOS_FLAGS)
+
+# The same while servers are being added and removed.
+chaos-membership:
+	$(GO) run ./cmd/chaos -scenarios $(SCENARIOS) -membership -q $(CHAOS_FLAGS)
 
 # Each injected bug against the fault that exposes it. Exit 1 if one is
 # not caught. (Raft bugs only exist in -tags raftbugs builds.) A lost vote

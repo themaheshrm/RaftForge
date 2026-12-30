@@ -31,6 +31,9 @@ type Scenario struct {
 	Workload Workload      `json:"workload"`
 	Nemesis  Nemesis       `json:"nemesis"`
 	Bug      string        `json:"bug,omitempty"`
+	// Membership adds and removes servers during the run (membership.go).
+	// The backend's cluster must be Reconfigurable.
+	Membership bool `json:"membership,omitempty"`
 }
 
 // Result is the outcome of one scenario.
@@ -73,7 +76,9 @@ type Options struct {
 	Keys      int
 	Faults    []Fault
 	Bug       string
-	OutDir    string // artifacts of failed scenarios
+	// Membership: see Scenario.Membership.
+	Membership bool
+	OutDir     string // artifacts of failed scenarios
 	// RunID makes this run's key names differ from every other run's, so a
 	// cluster that keeps its data between runs (Docker) cannot serve values
 	// an earlier run wrote. Run picks a random one if it is empty.
@@ -112,7 +117,7 @@ func (o Options) Plan(i int) Scenario {
 		attempt = op * 9 / 10
 	}
 	return Scenario{
-		Seed: seed, Nodes: nodes, PreVote: preVote, Duration: o.Duration, Bug: o.Bug,
+		Seed: seed, Nodes: nodes, PreVote: preVote, Duration: o.Duration, Bug: o.Bug, Membership: o.Membership,
 		Workload: Workload{
 			Clients: o.Clients, Keys: o.Keys, Prefix: keyPrefix(o.RunID, seed),
 			OpTimeout: op, AttemptTimeout: attempt,
@@ -159,6 +164,7 @@ func (o Options) rerunArgs() []string {
 		add("faults", true, strings.Join(names, ","))
 	}
 	add("bug", o.Bug != "", o.Bug)
+	add("membership", o.Membership, o.Membership)
 	return args
 }
 
@@ -171,10 +177,24 @@ func RunScenario(b Backend, sc Scenario, checkTimeout time.Duration) Result {
 		res.Err = err.Error()
 		return res
 	}
+	var reconf Reconfigurable
+	if sc.Membership {
+		var ok bool
+		if reconf, ok = c.(Reconfigurable); !ok {
+			res.Err = "this backend cannot change membership"
+			_ = b.Release(c)
+			return res
+		}
+	}
 	h := NewHistory()
 	ctx, cancel := context.WithTimeout(context.Background(), sc.Duration)
 	var wg sync.WaitGroup
-	var faults []FaultEvent
+	var faults, changes []FaultEvent
+	if reconf != nil {
+		wg.Go(func() {
+			changes = runMembership(ctx, reconf, rand.New(rand.NewPCG(sc.Seed, 2)), h)
+		})
+	}
 	wg.Go(func() {
 		faults = runNemesis(ctx, c, sc.Nemesis, rand.New(rand.NewPCG(sc.Seed, 1)), h)
 	})
@@ -197,6 +217,8 @@ func RunScenario(b Backend, sc Scenario, checkTimeout time.Duration) Result {
 		res.Err = werr.Error()
 	}
 
+	faults = append(faults, changes...)
+	slices.SortStableFunc(faults, func(a, b FaultEvent) int { return cmp.Compare(a.At, b.At) })
 	res.FaultLog = faults
 	for _, f := range faults {
 		if f.Err == "" && f.Detail != "revert" {
@@ -380,7 +402,7 @@ func (s Summary) Print(w io.Writer) {
 	_, _ = fmt.Fprintf(tw, "scenarios\t%d\n", s.Scenarios)
 	_, _ = fmt.Fprintf(tw, "operations\t%d (%d with unknown outcome)\n", s.Ops, s.Pending)
 	_, _ = fmt.Fprintf(tw, "faults injected\t%d\n", total)
-	for _, f := range AllFaults {
+	for _, f := range append(slices.Clone(AllFaults), FaultMember) {
 		if n := s.Faults[f]; n > 0 {
 			_, _ = fmt.Fprintf(tw, "  %s\t%d\n", f, n)
 		}

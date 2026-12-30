@@ -17,17 +17,23 @@ const simSeeds = 100
 func forEachSimCase(t *testing.T, seeds int, f func(t *testing.T, o simOpts)) {
 	for _, n := range []int{3, 5} {
 		for _, pv := range []bool{false, true} {
-			t.Run(fmt.Sprintf("n=%d/preVote=%v", n, pv), func(t *testing.T) {
-				t.Parallel()
-				for seed := range uint64(seeds) {
-					o := defaultSimOpts(n, seed)
-					o.preVote = pv
-					f(t, o)
-					if t.Failed() {
-						t.Fatalf("failed with seed %d", seed)
+			// Pipelined runs cap entries per message so the window fills.
+			for _, inflight := range []int{1, 4} {
+				t.Run(fmt.Sprintf("n=%d/preVote=%v/inflight=%d", n, pv, inflight), func(t *testing.T) {
+					t.Parallel()
+					for seed := range uint64(seeds) {
+						o := defaultSimOpts(n, seed)
+						o.preVote, o.inflight = pv, inflight
+						if inflight > 1 {
+							o.maxEntries = 2
+						}
+						f(t, o)
+						if t.Failed() {
+							t.Fatalf("failed with seed %d", seed)
+						}
 					}
-				}
-			})
+				})
+			}
 		}
 	}
 }
