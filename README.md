@@ -11,7 +11,7 @@ of code, and the code cites the rule.
 
 > **Status: Phase 3 of 8 complete — election, replication and durability.**
 > A leader replicates entries, commits them under the Figure 8 rule, and
-> delivers them in order on every node's apply channel. Term, vote and log
+> delivers them in order on every node's apply channel. Term, vote and log...
 > live in a checksummed write-ahead log that is fsynced before any RPC
 > reply; a node crashed at any point (even mid-write) restarts from disk.....
 > without losing an acknowledged write. See the [roadmap](#roadmap).
