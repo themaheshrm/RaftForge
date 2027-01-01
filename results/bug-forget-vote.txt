@@ -1,0 +1,98 @@
+# commit c021c4b, 2026-12-31T14:31:22Z, go1.27.5 linux/amd64, WSL2 6.18.33.2-microsoft-standard-WSL2, 12 CPUs
+# go run -tags raftbugs ./cmd/chaos -q -parallel 2 -scenarios 200 -bug forget-vote -faults vote-crash -nodes 3 -prevote off
+
+backend                           in-memory
+injected bug                      forget-vote
+scenarios                         200
+operations                        2008405 (1546 with unknown outcome)
+faults injected                   604
+  vote-crash                      604
+linearizability violations        80
+scenarios with assertion crashes  81
+wall time                         5m6s
+
+violations:
+  seed=3 nodes=3 prevote=false ops=1434 pending=1 faults=4 VIOLATION assertion-crashes=[n1 n1] → ../chaos-out/forget-vote-seed-3
+  seed=4 nodes=3 prevote=false ops=3764 pending=6 faults=2 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-4
+  seed=7 nodes=3 prevote=false ops=3376 pending=7 faults=4 VIOLATION assertion-crashes=[n2 n3] → ../chaos-out/forget-vote-seed-7
+  seed=12 nodes=3 prevote=false ops=4667 pending=6 faults=4 VIOLATION assertion-crashes=[n1 n1 n3 n1] → ../chaos-out/forget-vote-seed-12
+  seed=13 nodes=3 prevote=false ops=11948 pending=13 faults=6 VIOLATION assertion-crashes=[n2 n3] → ../chaos-out/forget-vote-seed-13
+  seed=14 nodes=3 prevote=false ops=6602 pending=13 faults=5 VIOLATION assertion-crashes=[n3 n2 n3] → ../chaos-out/forget-vote-seed-14
+  seed=15 nodes=3 prevote=false ops=7648 pending=9 faults=5 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-15
+  seed=17 nodes=3 prevote=false ops=6027 pending=7 faults=5 VIOLATION assertion-crashes=[n1 n1 n3] → ../chaos-out/forget-vote-seed-17
+  seed=25 nodes=3 prevote=false ops=21731 pending=7 faults=5 VIOLATION assertion-crashes=[n1 n3] → ../chaos-out/forget-vote-seed-25
+  seed=27 nodes=3 prevote=false ops=5516 pending=2 faults=3 VIOLATION assertion-crashes=[n2 n1] → ../chaos-out/forget-vote-seed-27
+  seed=28 nodes=3 prevote=false ops=12506 pending=3 faults=3 VIOLATION assertion-crashes=[n3 n1] → ../chaos-out/forget-vote-seed-28
+  seed=30 nodes=3 prevote=false ops=16982 pending=8 faults=4 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-30
+  seed=31 nodes=3 prevote=false ops=7358 pending=8 faults=5 VIOLATION assertion-crashes=[n2 n3 n1] → ../chaos-out/forget-vote-seed-31
+  seed=32 nodes=3 prevote=false ops=7488 pending=10 faults=3 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-32
+  seed=33 nodes=3 prevote=false ops=8575 pending=11 faults=5 VIOLATION assertion-crashes=[n2 n3] → ../chaos-out/forget-vote-seed-33
+  seed=36 nodes=3 prevote=false ops=7776 pending=5 faults=4 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-36
+  seed=38 nodes=3 prevote=false ops=18483 pending=3 faults=5 VIOLATION assertion-crashes=[n3 n2] → ../chaos-out/forget-vote-seed-38
+  seed=39 nodes=3 prevote=false ops=19735 pending=6 faults=5 VIOLATION → ../chaos-out/forget-vote-seed-39
+  seed=40 nodes=3 prevote=false ops=5977 pending=3 faults=5 VIOLATION assertion-crashes=[n2 n3] → ../chaos-out/forget-vote-seed-40
+  seed=50 nodes=3 prevote=false ops=3047 pending=3 faults=3 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-50
+  seed=51 nodes=3 prevote=false ops=6341 pending=2 faults=5 VIOLATION assertion-crashes=[n3 n3 n3 n2] → ../chaos-out/forget-vote-seed-51
+  seed=53 nodes=3 prevote=false ops=9635 pending=11 faults=4 VIOLATION assertion-crashes=[n2 n2 n3] → ../chaos-out/forget-vote-seed-53
+  seed=55 nodes=3 prevote=false ops=1605 pending=0 faults=2 VIOLATION assertion-crashes=[n2 n3] → ../chaos-out/forget-vote-seed-55
+  seed=58 nodes=3 prevote=false ops=4547 pending=7 faults=4 VIOLATION assertion-crashes=[n3 n1] → ../chaos-out/forget-vote-seed-58
+  seed=61 nodes=3 prevote=false ops=3768 pending=1 faults=2 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-61
+  seed=66 nodes=3 prevote=false ops=12806 pending=10 faults=4 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-66
+  seed=70 nodes=3 prevote=false ops=3075 pending=3 faults=4 VIOLATION assertion-crashes=[n1 n3] → ../chaos-out/forget-vote-seed-70
+  seed=71 nodes=3 prevote=false ops=5645 pending=13 faults=5 VIOLATION assertion-crashes=[n1 n2 n2] → ../chaos-out/forget-vote-seed-71
+  seed=74 nodes=3 prevote=false ops=9695 pending=11 faults=5 VIOLATION assertion-crashes=[n1 n2] → ../chaos-out/forget-vote-seed-74
+  seed=77 nodes=3 prevote=false ops=9826 pending=13 faults=4 VIOLATION assertion-crashes=[n2 n2 n1] → ../chaos-out/forget-vote-seed-77
+  seed=79 nodes=3 prevote=false ops=10574 pending=4 faults=3 VIOLATION assertion-crashes=[n1 n3] → ../chaos-out/forget-vote-seed-79
+  seed=80 nodes=3 prevote=false ops=16298 pending=14 faults=6 VIOLATION assertion-crashes=[n2 n1] → ../chaos-out/forget-vote-seed-80
+  seed=84 nodes=3 prevote=false ops=5403 pending=7 faults=3 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-84
+  seed=87 nodes=3 prevote=false ops=1583 pending=2 faults=3 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-87
+  seed=90 nodes=3 prevote=false ops=11086 pending=3 faults=4 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-90
+  seed=91 nodes=3 prevote=false ops=9261 pending=9 faults=5 VIOLATION assertion-crashes=[n2 n1] → ../chaos-out/forget-vote-seed-91
+  seed=95 nodes=3 prevote=false ops=8686 pending=7 faults=3 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-95
+  seed=101 nodes=3 prevote=false ops=9500 pending=4 faults=5 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-101
+  seed=104 nodes=3 prevote=false ops=18687 pending=2 faults=4 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-104
+  seed=106 nodes=3 prevote=false ops=1046 pending=0 faults=4 VIOLATION assertion-crashes=[n2 n1] → ../chaos-out/forget-vote-seed-106
+  seed=107 nodes=3 prevote=false ops=8196 pending=4 faults=3 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-107
+  seed=111 nodes=3 prevote=false ops=6147 pending=16 faults=5 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-111
+  seed=117 nodes=3 prevote=false ops=14790 pending=10 faults=4 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-117
+  seed=118 nodes=3 prevote=false ops=11330 pending=9 faults=4 VIOLATION assertion-crashes=[n1 n2] → ../chaos-out/forget-vote-seed-118
+  seed=119 nodes=3 prevote=false ops=7202 pending=8 faults=6 VIOLATION assertion-crashes=[n1 n1 n3] → ../chaos-out/forget-vote-seed-119
+  seed=121 nodes=3 prevote=false ops=11494 pending=10 faults=4 VIOLATION assertion-crashes=[n3 n2] → ../chaos-out/forget-vote-seed-121
+  seed=124 nodes=3 prevote=false ops=10945 pending=12 faults=5 VIOLATION assertion-crashes=[n1 n3] → ../chaos-out/forget-vote-seed-124
+  seed=126 nodes=3 prevote=false ops=17079 pending=7 faults=4 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-126
+  seed=127 nodes=3 prevote=false ops=7817 pending=13 faults=4 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-127
+  seed=128 nodes=3 prevote=false ops=20150 pending=9 faults=6 VIOLATION assertion-crashes=[n2 n1] → ../chaos-out/forget-vote-seed-128
+  seed=130 nodes=3 prevote=false ops=7816 pending=11 faults=5 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-130
+  seed=131 nodes=3 prevote=false ops=13122 pending=10 faults=5 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-131
+  seed=132 nodes=3 prevote=false ops=2904 pending=2 faults=2 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-132
+  seed=134 nodes=3 prevote=false ops=10175 pending=9 faults=6 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-134
+  seed=135 nodes=3 prevote=false ops=4892 pending=7 faults=5 VIOLATION assertion-crashes=[n1 n3 n3 n3 n1] → ../chaos-out/forget-vote-seed-135
+  seed=136 nodes=3 prevote=false ops=1779 pending=2 faults=3 VIOLATION assertion-crashes=[n2 n3] → ../chaos-out/forget-vote-seed-136
+  seed=139 nodes=3 prevote=false ops=9614 pending=6 faults=6 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-139
+  seed=141 nodes=3 prevote=false ops=809 pending=5 faults=2 VIOLATION assertion-crashes=[n1 n3] → ../chaos-out/forget-vote-seed-141
+  seed=148 nodes=3 prevote=false ops=8894 pending=2 faults=3 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-148
+  seed=149 nodes=3 prevote=false ops=13488 pending=6 faults=6 VIOLATION assertion-crashes=[n2 n1 n2 n1 n1 n2] → ../chaos-out/forget-vote-seed-149
+  seed=151 nodes=3 prevote=false ops=4583 pending=5 faults=4 VIOLATION assertion-crashes=[n3 n2] → ../chaos-out/forget-vote-seed-151
+  seed=154 nodes=3 prevote=false ops=3459 pending=15 faults=4 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-154
+  seed=156 nodes=3 prevote=false ops=2935 pending=6 faults=5 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-156
+  seed=157 nodes=3 prevote=false ops=12828 pending=5 faults=4 VIOLATION assertion-crashes=[n2 n1] → ../chaos-out/forget-vote-seed-157
+  seed=158 nodes=3 prevote=false ops=10133 pending=3 faults=4 VIOLATION assertion-crashes=[n2 n1] → ../chaos-out/forget-vote-seed-158
+  seed=159 nodes=3 prevote=false ops=10009 pending=5 faults=4 VIOLATION assertion-crashes=[n3 n3 n3 n2 n2] → ../chaos-out/forget-vote-seed-159
+  seed=160 nodes=3 prevote=false ops=8861 pending=3 faults=4 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-160
+  seed=161 nodes=3 prevote=false ops=8544 pending=6 faults=5 VIOLATION assertion-crashes=[n1 n3] → ../chaos-out/forget-vote-seed-161
+  seed=164 nodes=3 prevote=false ops=3408 pending=2 faults=4 VIOLATION assertion-crashes=[n2 n3] → ../chaos-out/forget-vote-seed-164
+  seed=167 nodes=3 prevote=false ops=12324 pending=8 faults=4 VIOLATION assertion-crashes=[n3 n2] → ../chaos-out/forget-vote-seed-167
+  seed=173 nodes=3 prevote=false ops=13168 pending=10 faults=5 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-173
+  seed=179 nodes=3 prevote=false ops=13620 pending=6 faults=5 VIOLATION assertion-crashes=[n1 n1 n2] → ../chaos-out/forget-vote-seed-179
+  seed=182 nodes=3 prevote=false ops=4873 pending=8 faults=4 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-182
+  seed=183 nodes=3 prevote=false ops=10122 pending=6 faults=3 VIOLATION assertion-crashes=[n2 n1] → ../chaos-out/forget-vote-seed-183
+  seed=184 nodes=3 prevote=false ops=7935 pending=8 faults=2 VIOLATION → ../chaos-out/forget-vote-seed-184
+  seed=189 nodes=3 prevote=false ops=9304 pending=7 faults=8 VIOLATION assertion-crashes=[n1 n3 n2 n3 n1 n3] → ../chaos-out/forget-vote-seed-189
+  seed=190 nodes=3 prevote=false ops=3415 pending=2 faults=4 VIOLATION assertion-crashes=[n1] → ../chaos-out/forget-vote-seed-190
+  seed=192 nodes=3 prevote=false ops=925 pending=1 faults=2 VIOLATION assertion-crashes=[n3] → ../chaos-out/forget-vote-seed-192
+  seed=193 nodes=3 prevote=false ops=6352 pending=5 faults=4 VIOLATION assertion-crashes=[n2] → ../chaos-out/forget-vote-seed-193
+  seed=198 nodes=3 prevote=false ops=5844 pending=7 faults=4 VIOLATION assertion-crashes=[n2 n1] → ../chaos-out/forget-vote-seed-198
+
+bug forget-vote caught in 80 of 200 scenarios
+# exit status 0
+# unverified (checker timed out): 0

@@ -1,0 +1,38 @@
+# commit c021c4b, 2026-12-31T14:36:37Z, go1.27.5 linux/amd64, WSL2 6.18.33.2-microsoft-standard-WSL2, 12 CPUs
+# go run -tags raftbugs ./cmd/chaos -q -parallel 2 -scenarios 200 -bug commit-old-term -faults figure-8
+
+backend                           in-memory
+injected bug                      commit-old-term
+scenarios                         200
+operations                        1456273 (613 with unknown outcome)
+faults injected                   287
+  figure-8                        287
+linearizability violations        20
+scenarios with assertion crashes  3
+wall time                         5m2s
+
+violations:
+  seed=2 nodes=3 prevote=false ops=6977 pending=2 faults=6 VIOLATION → ../chaos-out/commit-old-term-seed-2
+  seed=28 nodes=3 prevote=false ops=12567 pending=2 faults=4 VIOLATION → ../chaos-out/commit-old-term-seed-28
+  seed=29 nodes=3 prevote=true ops=12374 pending=0 faults=4 VIOLATION → ../chaos-out/commit-old-term-seed-29
+  seed=36 nodes=3 prevote=false ops=11230 pending=7 faults=4 VIOLATION → ../chaos-out/commit-old-term-seed-36
+  seed=39 nodes=3 prevote=false ops=6039 pending=3 faults=5 VIOLATION → ../chaos-out/commit-old-term-seed-39
+  seed=76 nodes=3 prevote=false ops=15794 pending=3 faults=4 VIOLATION → ../chaos-out/commit-old-term-seed-76
+  seed=78 nodes=3 prevote=true ops=13355 pending=0 faults=5 VIOLATION → ../chaos-out/commit-old-term-seed-78
+  seed=85 nodes=3 prevote=false ops=22144 pending=2 faults=4 VIOLATION → ../chaos-out/commit-old-term-seed-85
+  seed=91 nodes=3 prevote=true ops=3107 pending=0 faults=4 VIOLATION → ../chaos-out/commit-old-term-seed-91
+  seed=95 nodes=3 prevote=true ops=10836 pending=0 faults=3 VIOLATION → ../chaos-out/commit-old-term-seed-95
+  seed=115 nodes=3 prevote=true ops=7765 pending=2 faults=3 VIOLATION → ../chaos-out/commit-old-term-seed-115
+  seed=129 nodes=3 prevote=false ops=3600 pending=1 faults=3 VIOLATION → ../chaos-out/commit-old-term-seed-129
+  seed=131 nodes=3 prevote=false ops=15181 pending=3 faults=5 VIOLATION → ../chaos-out/commit-old-term-seed-131
+  seed=142 nodes=3 prevote=false ops=1409 pending=0 faults=2 VIOLATION → ../chaos-out/commit-old-term-seed-142
+  seed=147 nodes=3 prevote=true ops=6486 pending=0 faults=3 VIOLATION → ../chaos-out/commit-old-term-seed-147
+  seed=150 nodes=3 prevote=true ops=17354 pending=2 faults=6 VIOLATION → ../chaos-out/commit-old-term-seed-150
+  seed=152 nodes=3 prevote=false ops=13067 pending=1 faults=4 VIOLATION → ../chaos-out/commit-old-term-seed-152
+  seed=153 nodes=3 prevote=false ops=15940 pending=4 faults=3 VIOLATION → ../chaos-out/commit-old-term-seed-153
+  seed=165 nodes=3 prevote=true ops=15446 pending=5 faults=4 VIOLATION → ../chaos-out/commit-old-term-seed-165
+  seed=182 nodes=3 prevote=true ops=2967 pending=2 faults=4 VIOLATION → ../chaos-out/commit-old-term-seed-182
+
+bug commit-old-term caught in 20 of 200 scenarios
+# exit status 0
+# unverified (checker timed out): 0

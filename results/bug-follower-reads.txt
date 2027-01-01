@@ -1,0 +1,229 @@
+# commit c021c4b, 2026-12-31T14:25:34Z, go1.27.5 linux/amd64, WSL2 6.18.33.2-microsoft-standard-WSL2, 12 CPUs
+# go run -tags raftbugs ./cmd/chaos -q -parallel 2 -scenarios 200 -bug follower-reads 
+
+backend                     in-memory
+injected bug                follower-reads
+scenarios                   200
+operations                  11866005 (1791 with unknown outcome)
+faults injected             1004
+  kill                      84
+  kill-leader               61
+  restart                   88
+  partition                 81
+  bridge                    76
+  isolate-leader            86
+  latency                   69
+  loss                      76
+  pause                     98
+  clock-skew                93
+  crash-storm               86
+  vote-crash                74
+  figure-8                  32
+linearizability violations  200
+wall time                   5m36s
+
+violations:
+  seed=1 nodes=5 prevote=false ops=101678 pending=4 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-1
+  seed=2 nodes=3 prevote=false ops=31836 pending=16 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-2
+  seed=3 nodes=3 prevote=false ops=81858 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-3
+  seed=4 nodes=5 prevote=false ops=85786 pending=1 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-4
+  seed=5 nodes=5 prevote=false ops=19674 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-5
+  seed=6 nodes=5 prevote=false ops=113652 pending=3 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-6
+  seed=7 nodes=3 prevote=true ops=82573 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-7
+  seed=8 nodes=3 prevote=true ops=81154 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-8
+  seed=9 nodes=5 prevote=true ops=27725 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-9
+  seed=10 nodes=5 prevote=true ops=68643 pending=7 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-10
+  seed=11 nodes=5 prevote=true ops=108596 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-11
+  seed=12 nodes=5 prevote=false ops=110102 pending=0 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-12
+  seed=13 nodes=3 prevote=true ops=107020 pending=8 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-13
+  seed=14 nodes=3 prevote=true ops=41912 pending=16 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-14
+  seed=15 nodes=3 prevote=true ops=88208 pending=2 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-15
+  seed=16 nodes=5 prevote=true ops=30041 pending=9 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-16
+  seed=17 nodes=5 prevote=true ops=61761 pending=4 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-17
+  seed=18 nodes=5 prevote=true ops=121344 pending=8 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-18
+  seed=19 nodes=5 prevote=false ops=45290 pending=14 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-19
+  seed=20 nodes=5 prevote=false ops=43140 pending=1 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-20
+  seed=21 nodes=5 prevote=false ops=77157 pending=5 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-21
+  seed=22 nodes=5 prevote=false ops=42344 pending=9 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-22
+  seed=23 nodes=5 prevote=true ops=59723 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-23
+  seed=24 nodes=5 prevote=true ops=40813 pending=13 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-24
+  seed=25 nodes=3 prevote=false ops=104672 pending=15 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-25
+  seed=26 nodes=5 prevote=false ops=107488 pending=8 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-26
+  seed=27 nodes=3 prevote=true ops=85975 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-27
+  seed=28 nodes=3 prevote=false ops=49280 pending=17 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-28
+  seed=29 nodes=3 prevote=true ops=63306 pending=2 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-29
+  seed=30 nodes=3 prevote=false ops=40077 pending=15 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-30
+  seed=31 nodes=5 prevote=true ops=73935 pending=11 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-31
+  seed=32 nodes=5 prevote=true ops=11762 pending=10 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-32
+  seed=33 nodes=5 prevote=false ops=96755 pending=12 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-33
+  seed=34 nodes=5 prevote=true ops=31182 pending=1 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-34
+  seed=35 nodes=3 prevote=true ops=97227 pending=4 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-35
+  seed=36 nodes=3 prevote=false ops=13420 pending=16 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-36
+  seed=37 nodes=3 prevote=false ops=57556 pending=3 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-37
+  seed=38 nodes=5 prevote=false ops=21931 pending=10 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-38
+  seed=39 nodes=3 prevote=false ops=39440 pending=7 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-39
+  seed=40 nodes=5 prevote=false ops=40358 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-40
+  seed=41 nodes=5 prevote=false ops=68046 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-41
+  seed=42 nodes=3 prevote=false ops=27412 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-42
+  seed=43 nodes=5 prevote=true ops=12436 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-43
+  seed=44 nodes=3 prevote=true ops=59189 pending=5 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-44
+  seed=45 nodes=3 prevote=false ops=6920 pending=8 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-45
+  seed=46 nodes=3 prevote=false ops=64605 pending=7 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-46
+  seed=47 nodes=3 prevote=true ops=64218 pending=10 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-47
+  seed=48 nodes=3 prevote=true ops=64592 pending=14 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-48
+  seed=49 nodes=5 prevote=true ops=20482 pending=11 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-49
+  seed=50 nodes=5 prevote=false ops=68809 pending=7 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-50
+  seed=51 nodes=5 prevote=false ops=89167 pending=9 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-51
+  seed=52 nodes=5 prevote=false ops=17765 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-52
+  seed=53 nodes=3 prevote=true ops=80912 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-53
+  seed=54 nodes=5 prevote=false ops=102669 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-54
+  seed=55 nodes=3 prevote=false ops=33389 pending=8 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-55
+  seed=56 nodes=5 prevote=false ops=63364 pending=10 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-56
+  seed=57 nodes=5 prevote=false ops=66093 pending=2 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-57
+  seed=58 nodes=5 prevote=false ops=40956 pending=12 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-58
+  seed=59 nodes=3 prevote=true ops=77656 pending=16 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-59
+  seed=60 nodes=5 prevote=false ops=58158 pending=16 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-60
+  seed=61 nodes=3 prevote=true ops=61211 pending=2 faults=8 VIOLATION → ../chaos-out/follower-reads-seed-61
+  seed=62 nodes=5 prevote=true ops=138131 pending=6 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-62
+  seed=63 nodes=5 prevote=false ops=40579 pending=16 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-63
+  seed=64 nodes=3 prevote=true ops=9587 pending=16 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-64
+  seed=65 nodes=5 prevote=true ops=68741 pending=14 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-65
+  seed=66 nodes=5 prevote=false ops=19996 pending=11 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-66
+  seed=67 nodes=3 prevote=true ops=84406 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-67
+  seed=68 nodes=5 prevote=false ops=27660 pending=12 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-68
+  seed=69 nodes=5 prevote=false ops=62036 pending=13 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-69
+  seed=70 nodes=5 prevote=false ops=17101 pending=5 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-70
+  seed=71 nodes=5 prevote=true ops=10731 pending=8 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-71
+  seed=72 nodes=5 prevote=true ops=108355 pending=8 faults=8 VIOLATION → ../chaos-out/follower-reads-seed-72
+  seed=73 nodes=3 prevote=false ops=60920 pending=16 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-73
+  seed=74 nodes=5 prevote=true ops=136710 pending=6 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-74
+  seed=75 nodes=5 prevote=true ops=26944 pending=8 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-75
+  seed=76 nodes=3 prevote=false ops=42474 pending=22 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-76
+  seed=77 nodes=3 prevote=false ops=54632 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-77
+  seed=78 nodes=3 prevote=true ops=80427 pending=9 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-78
+  seed=79 nodes=3 prevote=false ops=109583 pending=10 faults=8 VIOLATION → ../chaos-out/follower-reads-seed-79
+  seed=80 nodes=5 prevote=true ops=11518 pending=4 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-80
+  seed=81 nodes=5 prevote=true ops=11279 pending=16 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-81
+  seed=82 nodes=3 prevote=false ops=83409 pending=7 faults=8 VIOLATION → ../chaos-out/follower-reads-seed-82
+  seed=83 nodes=3 prevote=false ops=71082 pending=9 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-83
+  seed=84 nodes=5 prevote=true ops=62196 pending=10 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-84
+  seed=85 nodes=3 prevote=false ops=59375 pending=7 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-85
+  seed=86 nodes=3 prevote=true ops=47478 pending=9 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-86
+  seed=87 nodes=5 prevote=false ops=29877 pending=16 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-87
+  seed=88 nodes=5 prevote=false ops=15333 pending=8 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-88
+  seed=89 nodes=5 prevote=true ops=51088 pending=16 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-89
+  seed=90 nodes=3 prevote=false ops=107188 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-90
+  seed=91 nodes=3 prevote=true ops=62395 pending=20 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-91
+  seed=92 nodes=3 prevote=false ops=54283 pending=18 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-92
+  seed=93 nodes=5 prevote=true ops=34622 pending=9 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-93
+  seed=94 nodes=3 prevote=false ops=62709 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-94
+  seed=95 nodes=3 prevote=true ops=100841 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-95
+  seed=96 nodes=5 prevote=true ops=71283 pending=7 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-96
+  seed=97 nodes=5 prevote=false ops=7379 pending=16 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-97
+  seed=98 nodes=5 prevote=true ops=89383 pending=9 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-98
+  seed=99 nodes=5 prevote=false ops=94099 pending=3 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-99
+  seed=100 nodes=3 prevote=false ops=38933 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-100
+  seed=101 nodes=5 prevote=false ops=47012 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-101
+  seed=102 nodes=5 prevote=false ops=107298 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-102
+  seed=103 nodes=5 prevote=false ops=30937 pending=13 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-103
+  seed=104 nodes=3 prevote=false ops=51056 pending=8 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-104
+  seed=105 nodes=5 prevote=true ops=98440 pending=12 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-105
+  seed=106 nodes=5 prevote=true ops=19081 pending=3 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-106
+  seed=107 nodes=5 prevote=true ops=56872 pending=4 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-107
+  seed=108 nodes=3 prevote=false ops=44059 pending=16 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-108
+  seed=109 nodes=5 prevote=true ops=48997 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-109
+  seed=110 nodes=5 prevote=true ops=42077 pending=2 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-110
+  seed=111 nodes=3 prevote=true ops=56640 pending=8 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-111
+  seed=112 nodes=5 prevote=true ops=35679 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-112
+  seed=113 nodes=5 prevote=false ops=43858 pending=11 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-113
+  seed=114 nodes=5 prevote=false ops=72342 pending=0 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-114
+  seed=115 nodes=3 prevote=true ops=37497 pending=16 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-115
+  seed=116 nodes=5 prevote=true ops=41088 pending=10 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-116
+  seed=117 nodes=3 prevote=true ops=138945 pending=6 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-117
+  seed=118 nodes=5 prevote=true ops=8157 pending=15 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-118
+  seed=119 nodes=3 prevote=false ops=109522 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-119
+  seed=120 nodes=3 prevote=false ops=74063 pending=12 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-120
+  seed=121 nodes=3 prevote=false ops=73327 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-121
+  seed=122 nodes=5 prevote=true ops=167258 pending=7 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-122
+  seed=123 nodes=5 prevote=true ops=141678 pending=2 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-123
+  seed=124 nodes=3 prevote=false ops=78813 pending=5 faults=8 VIOLATION → ../chaos-out/follower-reads-seed-124
+  seed=125 nodes=5 prevote=true ops=42384 pending=9 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-125
+  seed=126 nodes=5 prevote=true ops=102287 pending=4 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-126
+  seed=127 nodes=5 prevote=true ops=29527 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-127
+  seed=128 nodes=5 prevote=false ops=88089 pending=5 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-128
+  seed=129 nodes=3 prevote=false ops=34859 pending=16 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-129
+  seed=130 nodes=5 prevote=true ops=97119 pending=9 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-130
+  seed=131 nodes=3 prevote=false ops=24337 pending=16 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-131
+  seed=132 nodes=3 prevote=false ops=70820 pending=9 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-132
+  seed=133 nodes=5 prevote=true ops=77514 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-133
+  seed=134 nodes=5 prevote=false ops=59563 pending=7 faults=8 VIOLATION → ../chaos-out/follower-reads-seed-134
+  seed=135 nodes=5 prevote=true ops=72551 pending=2 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-135
+  seed=136 nodes=5 prevote=true ops=81204 pending=9 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-136
+  seed=137 nodes=3 prevote=false ops=70637 pending=7 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-137
+  seed=138 nodes=3 prevote=false ops=135207 pending=4 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-138
+  seed=139 nodes=5 prevote=false ops=52471 pending=9 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-139
+  seed=140 nodes=5 prevote=false ops=22781 pending=15 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-140
+  seed=141 nodes=5 prevote=false ops=51231 pending=9 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-141
+  seed=142 nodes=3 prevote=false ops=23223 pending=16 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-142
+  seed=143 nodes=5 prevote=true ops=46897 pending=2 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-143
+  seed=144 nodes=5 prevote=true ops=98884 pending=10 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-144
+  seed=145 nodes=3 prevote=true ops=21909 pending=14 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-145
+  seed=146 nodes=3 prevote=false ops=37441 pending=10 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-146
+  seed=147 nodes=3 prevote=true ops=71283 pending=14 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-147
+  seed=148 nodes=5 prevote=false ops=58674 pending=2 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-148
+  seed=149 nodes=3 prevote=false ops=33784 pending=2 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-149
+  seed=150 nodes=3 prevote=true ops=52473 pending=9 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-150
+  seed=151 nodes=3 prevote=false ops=33898 pending=1 faults=8 VIOLATION → ../chaos-out/follower-reads-seed-151
+  seed=152 nodes=3 prevote=false ops=76859 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-152
+  seed=153 nodes=3 prevote=false ops=150735 pending=0 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-153
+  seed=154 nodes=5 prevote=true ops=10545 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-154
+  seed=155 nodes=5 prevote=false ops=53942 pending=3 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-155
+  seed=156 nodes=5 prevote=false ops=6630 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-156
+  seed=157 nodes=5 prevote=true ops=98937 pending=6 faults=8 VIOLATION → ../chaos-out/follower-reads-seed-157
+  seed=158 nodes=5 prevote=true ops=95896 pending=11 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-158
+  seed=159 nodes=5 prevote=true ops=35375 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-159
+  seed=160 nodes=3 prevote=false ops=10099 pending=7 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-160
+  seed=161 nodes=5 prevote=false ops=117287 pending=0 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-161
+  seed=162 nodes=5 prevote=true ops=28377 pending=7 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-162
+  seed=163 nodes=5 prevote=true ops=20695 pending=12 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-163
+  seed=164 nodes=5 prevote=false ops=100469 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-164
+  seed=165 nodes=3 prevote=true ops=114940 pending=10 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-165
+  seed=166 nodes=5 prevote=true ops=31652 pending=14 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-166
+  seed=167 nodes=3 prevote=true ops=33679 pending=0 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-167
+  seed=168 nodes=3 prevote=true ops=69622 pending=23 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-168
+  seed=169 nodes=5 prevote=true ops=12969 pending=16 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-169
+  seed=170 nodes=3 prevote=true ops=35576 pending=10 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-170
+  seed=171 nodes=5 prevote=false ops=17938 pending=7 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-171
+  seed=172 nodes=5 prevote=false ops=72104 pending=6 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-172
+  seed=173 nodes=5 prevote=false ops=39926 pending=0 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-173
+  seed=174 nodes=5 prevote=false ops=63764 pending=14 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-174
+  seed=175 nodes=5 prevote=false ops=55377 pending=8 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-175
+  seed=176 nodes=5 prevote=false ops=22317 pending=8 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-176
+  seed=177 nodes=3 prevote=true ops=55699 pending=16 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-177
+  seed=178 nodes=5 prevote=true ops=57077 pending=10 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-178
+  seed=179 nodes=5 prevote=false ops=64484 pending=11 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-179
+  seed=180 nodes=5 prevote=true ops=25892 pending=17 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-180
+  seed=181 nodes=5 prevote=true ops=41412 pending=4 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-181
+  seed=182 nodes=3 prevote=true ops=60971 pending=8 faults=8 VIOLATION → ../chaos-out/follower-reads-seed-182
+  seed=183 nodes=5 prevote=false ops=12797 pending=15 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-183
+  seed=184 nodes=3 prevote=true ops=25702 pending=16 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-184
+  seed=185 nodes=3 prevote=false ops=31536 pending=15 faults=3 VIOLATION → ../chaos-out/follower-reads-seed-185
+  seed=186 nodes=3 prevote=true ops=65275 pending=8 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-186
+  seed=187 nodes=5 prevote=true ops=10512 pending=9 faults=4 VIOLATION → ../chaos-out/follower-reads-seed-187
+  seed=188 nodes=5 prevote=true ops=65643 pending=4 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-188
+  seed=189 nodes=5 prevote=false ops=36767 pending=10 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-189
+  seed=190 nodes=5 prevote=false ops=86023 pending=5 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-190
+  seed=191 nodes=5 prevote=false ops=3493 pending=10 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-191
+  seed=192 nodes=3 prevote=true ops=72093 pending=8 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-192
+  seed=193 nodes=5 prevote=true ops=9070 pending=6 faults=2 VIOLATION → ../chaos-out/follower-reads-seed-193
+  seed=194 nodes=3 prevote=false ops=81409 pending=7 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-194
+  seed=195 nodes=5 prevote=false ops=58095 pending=8 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-195
+  seed=196 nodes=3 prevote=false ops=20492 pending=8 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-196
+  seed=197 nodes=3 prevote=false ops=78694 pending=15 faults=5 VIOLATION → ../chaos-out/follower-reads-seed-197
+  seed=198 nodes=3 prevote=false ops=53777 pending=14 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-198
+  seed=199 nodes=3 prevote=true ops=99344 pending=10 faults=7 VIOLATION → ../chaos-out/follower-reads-seed-199
+  seed=200 nodes=3 prevote=false ops=139089 pending=11 faults=6 VIOLATION → ../chaos-out/follower-reads-seed-200
+
+bug follower-reads caught in 200 of 200 scenarios
+# exit status 0
+# unverified (checker timed out): 0

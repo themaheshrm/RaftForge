@@ -1,0 +1,24 @@
+# commit c021c4b, 2026-12-30T18:56:25Z, go1.27.5 linux/amd64, WSL2 6.18.33.2-microsoft-standard-WSL2, 12 CPUs
+# go run ./cmd/chaos -scenarios 1000 -q
+
+backend                     in-memory
+injected bug                none
+scenarios                   1000
+operations                  11070227 (3809 with unknown outcome)
+faults injected             4888
+  kill                      383
+  kill-leader               323
+  restart                   391
+  partition                 416
+  bridge                    438
+  isolate-leader            371
+  latency                   399
+  loss                      402
+  pause                     407
+  clock-skew                425
+  crash-storm               400
+  vote-crash                332
+  figure-8                  201
+linearizability violations  0
+wall time                   4m21s
+# exit status 0
