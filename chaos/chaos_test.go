@@ -117,7 +117,13 @@ func TestScenarioOnCorrectCodeIsLinearizable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := Run(b, testOptions(2))
+	opts := testOptions(2)
+	if raceEnabled {
+		// A shared CI runner under -race can fall short of the floor below
+		// in one second.
+		opts.Duration = 3 * time.Second
+	}
+	sum := Run(b, opts)
 	if len(sum.Violations) != 0 || sum.Errors != 0 {
 		t.Fatalf("violations %d, errors %d: %+v", len(sum.Violations), sum.Errors, sum.Violations)
 	}

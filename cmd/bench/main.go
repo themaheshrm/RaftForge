@@ -21,13 +21,17 @@ import (
 	"github.com/themaheshrm/RaftForge/daemon"
 )
 
-func main() {
+func main() { os.Exit(realMain()) }
+
+// realMain returns the exit code, so that its deferred calls run.
+func realMain() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "bench:", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func run(ctx context.Context, args []string) error {
