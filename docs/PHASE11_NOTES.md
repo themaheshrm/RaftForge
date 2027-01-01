@@ -53,13 +53,39 @@ profiles, GC mark, assist and sweep were about 3% of CPU samples under writes
 (11.4k ops/s) and under 7% under reads. The profiles are not of the slow runs,
 cover only the leader and do not measure pauses.
 
-## Proposed, not run: latency against load, n=5 50/50
+## Follow-up runs: disk flush stalls
 
-- Default configuration at 3,000, 5,000 and 7,000 ops/s (30/50/70% of 9.9k).
-- 5 runs each, 2 s warmup and 30 s measured, rates interleaved so that drift
-  does not land on one rate. About 10 minutes.
-- Record per second: `/proc/diskstats` (flush count and time),
-  `/proc/pressure/{cpu,io}`. Keep node logs, with `GODEBUG=gctrace=1`.
-- Report p99 at the highest rate where all 5 runs reach the offered rate and
-  max p99 is within 2x of the median. 70% is expected to fail; 50% is below the
-  slowest capacity seen.
+Data and scripts: `bench/results/followup/` (`analyze.py` lists every pause).
+
+**The 1 op/s run did not repeat.** 10 runs of 60 s of "all -append batching",
+n=3, 50/50: 671-1,304 ops/s, no request errors, no leader change within any run
+(term stayed 1). This is not proof that there is no liveness bug.
+
+**Commits pause for 2-6 s while disk flushes are slow.** 9 of the 10 liveness
+runs had such a pause, and all 15 sweep runs (in two of them only during the
+preload, before the load began). A flush takes
+0.5 ms in a normal second (median) and mostly 15-60 ms during a pause, on a
+device shared by all nodes; CPU pressure is near zero. In the sweep, the longest
+GC stop-the-world pause was 6 ms. Goroutine dumps taken in two pauses show nodes
+inside `File.Sync`. **What makes the flushes slow is not known** (WSL2 virtual
+disk, Windows, the SSD, or the `discard` mount option are all untested).
+
+This probably also explains the 1 op/s run and the slow 6 s open-loop runs
+above, which were put down to saturation: a pause that covers most of a 6 s
+window raises p50 as well. Those runs saved no disk figures, so this is an
+inference.
+
+**Latency sweep** (n=5 50/50, 5 runs of 30 s per rate):
+
+| offered ops/s | p50 ms, median (min-max) | p99 ms, median (min-max) |
+|---|---|---|
+| 2,452 | 13 (11-16) | 5,431 (48-5,677) |
+| 3,371 | 17 (12-22) | 5,702 (5,566-5,775) |
+| 4,290 | 165 (12-2,013) | 5,767 (40-6,160) |
+
+**No p99 from this sweep is worth quoting.** It measures whether a pause fell
+inside the measured window, not the load. In the three runs where the pause came
+before the window, p99 was 48 and 40 ms (the third run had a second pause).
+
+Next: time fsync in a loop without raftkv on the same disk. If it stalls the
+same way, the pauses belong to the machine, and latency needs another one.

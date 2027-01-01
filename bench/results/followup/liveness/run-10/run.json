@@ -1,0 +1,48 @@
+{
+  "name": "run-10",
+  "nodes": 3,
+  "flags": [
+    "--election-min",
+    "1s",
+    "--election-max",
+    "2s",
+    "--heartbeat",
+    "50ms",
+    "--rpc-timeout",
+    "1s",
+    "--snapshot-bytes",
+    "-1",
+    "--max-append-entries",
+    "1",
+    "--max-inflight-appends",
+    "8",
+    "--max-proposal-batch",
+    "256",
+    "--group-sync=true",
+    "--max-read-batch",
+    "256"
+  ],
+  "load": [
+    "-read-ratio",
+    "0.5",
+    "-duration",
+    "60s"
+  ],
+  "stalled_at": null,
+  "started": 1798826277.7540758,
+  "load_started": 1798826279.0792005,
+  "load_finished": 1798826343.5015185,
+  "result": {
+    "ops": 64975,
+    "errors": 0,
+    "ops_per_sec": 1082.9166666666667,
+    "p50_ms": 35.327,
+    "p95_ms": 127.807,
+    "p99_ms": 230.783,
+    "p999_ms": 6189.055,
+    "max_ms": 6594.559
+  },
+  "error": null,
+  "leader_before": "n1, term 1",
+  "leader_after": "n1, term 1"
+}

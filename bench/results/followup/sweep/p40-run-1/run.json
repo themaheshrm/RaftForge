@@ -1,0 +1,50 @@
+{
+  "name": "p40-run-1",
+  "nodes": 5,
+  "flags": [
+    "--election-min",
+    "1s",
+    "--election-max",
+    "2s",
+    "--heartbeat",
+    "50ms",
+    "--rpc-timeout",
+    "1s",
+    "--snapshot-bytes",
+    "-1",
+    "--max-append-entries",
+    "64",
+    "--max-inflight-appends",
+    "1",
+    "--max-proposal-batch",
+    "256",
+    "--group-sync=true",
+    "--max-read-batch",
+    "256"
+  ],
+  "load": [
+    "-read-ratio",
+    "0.5",
+    "-duration",
+    "30s",
+    "-rate",
+    "2452"
+  ],
+  "stalled_at": null,
+  "started": 1798826355.2797906,
+  "load_started": 1798826356.437331,
+  "load_finished": 1798826388.9905863,
+  "result": {
+    "ops": 73330,
+    "errors": 0,
+    "ops_per_sec": 2443.900010554652,
+    "p50_ms": 16.431,
+    "p95_ms": 5296.127,
+    "p99_ms": 5554.175,
+    "p999_ms": 5578.751,
+    "max_ms": 5586.943
+  },
+  "error": null,
+  "leader_before": "n5, term 1",
+  "leader_after": "n5, term 1"
+}

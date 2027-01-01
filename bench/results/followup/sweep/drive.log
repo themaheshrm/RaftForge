@@ -1,0 +1,15 @@
+p40-run-1: 2444 ops/s p50=16.431 p99=5554.175 max=5586.943 err=0 unfinished=0 leader n5, term 1 -> n5, term 1 stalled=False 
+p55-run-1: 3373 ops/s p50=16.783 p99=5607.423 max=5750.783 err=0 unfinished=0 leader n3, term 1 -> n3, term 1 stalled=False 
+p70-run-1: 4277 ops/s p50=1558.527 p99=5767.167 max=5857.279 err=0 unfinished=0 leader n2, term 1 -> n2, term 1 stalled=False 
+p40-run-2: 2447 ops/s p50=12.351 p99=5386.239 max=5492.735 err=0 unfinished=0 leader n4, term 1 -> n4, term 1 stalled=False 
+p55-run-2: 3368 ops/s p50=16.799 p99=5750.783 max=5894.143 err=0 unfinished=0 leader n1, term 1 -> n1, term 1 stalled=False 
+p70-run-2: 4314 ops/s p50=164.735 p99=5799.935 max=5931.007 err=0 unfinished=0 leader n1, term 1 -> n1, term 1 stalled=False 
+p40-run-3: 2438 ops/s p50=14.975 p99=5677.055 max=5775.359 err=0 unfinished=0 leader n3, term 1 -> n3, term 1 stalled=False 
+p55-run-3: 3360 ops/s p50=22.271 p99=5775.359 max=5922.815 err=0 unfinished=0 leader n1, term 1 -> n1, term 1 stalled=False 
+p70-run-3: 4312 ops/s p50=2013.183 p99=6160.383 max=6225.919 err=0 unfinished=0 leader n1, term 1 -> n1, term 1 stalled=False 
+p40-run-4: 2450 ops/s p50=13.351 p99=5431.295 max=5570.559 err=0 unfinished=0 leader n2, term 1 -> n2, term 1 stalled=False 
+p55-run-4: 3363 ops/s p50=16.719 p99=5701.631 max=5840.895 err=0 unfinished=0 leader n3, term 1 -> n3, term 1 stalled=False 
+p70-run-4: 4283 ops/s p50=18.159 p99=5730.303 max=5824.511 err=0 unfinished=0 leader n2, term 1 -> n2, term 1 stalled=False 
+p40-run-5: 2453 ops/s p50=10.759 p99=47.903 max=82.303 err=0 unfinished=0 leader n4, term 1 -> n4, term 1 stalled=False 
+p55-run-5: 2908 ops/s p50=11.871 p99=5566.463 max=5668.863 err=0 unfinished=0 leader n4, term 1 -> n4, term 1 stalled=False 
+p70-run-5: 4284 ops/s p50=11.607 p99=40.223 max=81.471 err=0 unfinished=0 leader n1, term 1 -> n1, term 1 stalled=False 
