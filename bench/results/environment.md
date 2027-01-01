@@ -8,7 +8,7 @@
 - OS: Microsoft Windows 11 Home Single Language 10.0.26300
 - WSL: 2.7.10.0, Ubuntu 26.04 LTS, kernel 6.18.33.2-microsoft-standard-WSL2
 - Go: go1.27.5 linux/amd64
-- data directory: /home/mahesh/raftkv-bench/data (ext4)
+- data directory: ~/raftkv-bench/data (ext4)
 - fsync: on (the WAL always fsyncs; raftkv has no option to turn it off). --group-sync only sets how many writes share one fsync.
 - power plan: Balanced
 - power mode at start: Best performance, on AC

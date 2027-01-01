@@ -15,16 +15,9 @@ The figure comes from peak-memory measurements on Windows (one scenario:
 180-440 MB; 4 workers: 3.3-4.0 GB; 12 workers: over 5 GB within seconds).
 Those measurements were not saved as result files.
 
-## Stale once the benchmark is rerun
-
-`bench/README.md` and the README's Performance section describe the Windows
-numbers committed in 3f57cff, including the CPU profiles.
-
-The 2027-01-01 WSL2 run in `bench/results/` replaces those numbers (tables:
-`results.md` and `tables.md`). `cpu-*-sharded.pprof` are still the old Windows
-profiles.
-
 ## Open-loop tails (2027-01-01 run, saved logs only)
+
+**Superseded** by the follow-up runs below: disk flush stalls are the likelier cause.
 
 n=5 100% writes run 4 (p99 1286 ms) and n=5 50/50 runs 1, 3 and 5
 (p99 0.9-1.1 s) are **saturation**: in those runs the cluster served less than
@@ -87,5 +80,6 @@ inference.
 inside the measured window, not the load. In the three runs where the pause came
 before the window, p99 was 48 and 40 ms (the third run had a second pause).
 
-Next: time fsync in a loop without raftkv on the same disk. If it stalls the
+Not run yet (`bench/results/followup/fsyncloop/`): time fsync in a loop without
+raftkv on the same disk. If it stalls the
 same way, the pauses belong to the machine, and latency needs another one.
