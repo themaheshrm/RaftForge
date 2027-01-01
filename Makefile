@@ -146,3 +146,20 @@ ci: proto-check lint vet race
 
 clean:
 	rm -rf $(BIN)
+
+# ---- visualizer (cmd/viz) ----
+
+# A local cluster of processes with a web UI on http://localhost:8080.
+# Ctrl+C stops every node and removes their data.
+demo: build
+	$(GO) build -o $(BIN)/ ./cmd/viz
+	$(BIN)/viz --demo $(VIZ_FLAGS)
+
+# The same UI on the 5-node compose cluster. Ctrl+C stops the containers
+# and keeps their volumes (make down deletes them).
+demo-docker: up5
+	$(GO) build -o $(BIN)/ ./cmd/viz
+	trap true INT; $(BIN)/viz --demo --compose deploy/docker-compose.5.yml $(VIZ_FLAGS); \
+		docker compose -f deploy/docker-compose.5.yml down
+
+.PHONY: demo demo-docker

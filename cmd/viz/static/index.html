@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>raftkv visualizer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>raftkv <span>cluster visualizer</span></h1>
+  <div class="badge">term <b id="term">–</b></div>
+  <div class="badge leader">leader <b id="leader">none</b></div>
+  <div id="partition" class="badge warn" hidden></div>
+  <div class="spacer"></div>
+  <ul class="legend">
+    <li class="follower">● follower</li>
+    <li class="candidate">? candidate</li>
+    <li class="leader">♛ leader</li>
+    <li class="down">✕ down</li>
+    <li class="learner">◌ learner</li>
+  </ul>
+  <div id="link" class="badge">connecting…</div>
+</header>
+
+<main>
+  <section class="stage">
+    <svg id="ring" viewBox="0 0 800 600" role="img" aria-label="cluster nodes">
+      <g id="links"></g>
+      <g id="pulses"></g>
+      <g id="nodes"></g>
+    </svg>
+    <div class="note">pulses visualized from status polling</div>
+    <div id="controls" class="controls" hidden>
+      <div class="row">
+        <button data-action="kill-leader">Kill leader <kbd>K</kbd></button>
+        <button data-action="kill-random">Kill random</button>
+        <button data-action="restart" id="restart">Restart</button>
+        <button data-action="partition-leader">Partition leader</button>
+        <button data-action="heal">Heal all <kbd>H</kbd></button>
+        <button data-action="add-node" class="resize">Add node</button>
+        <button data-action="remove-node" class="resize" id="remove">Remove node</button>
+        <button data-action="load" id="load" aria-pressed="false">Load: off</button>
+        <button data-action="reset">Reset <kbd>R</kbd></button>
+      </div>
+      <form id="kv" class="row" autocomplete="off">
+        <input id="key" placeholder="key" value="x" maxlength="64">
+        <input id="value" placeholder="value" value="5" maxlength="256">
+        <button type="submit" value="put">PUT</button>
+        <button type="submit" value="get">GET</button>
+        <output id="result"></output>
+      </form>
+    </div>
+  </section>
+
+  <aside>
+    <section class="panel">
+      <h2>Replication</h2>
+      <table>
+        <thead><tr><th>node</th><th>role</th><th>commit / applied</th><th>log</th><th>heartbeat</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p id="members" class="members"></p>
+    </section>
+    <section class="panel timeline">
+      <h2>Event timeline</h2>
+      <ol id="events"></ol>
+    </section>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
