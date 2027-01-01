@@ -19,6 +19,9 @@ const (
 	// (§5.4.2 / Figure 8) and ReadIndex has a current-term commit point.
 	// It is never delivered to the state machine.
 	EntryNoop
+	// EntryConfig holds a whole cluster configuration (membership.go). It
+	// takes effect when appended and is never delivered to the state machine.
+	EntryConfig
 )
 
 func (t EntryType) String() string {
@@ -27,6 +30,8 @@ func (t EntryType) String() string {
 		return "Normal"
 	case EntryNoop:
 		return "Noop"
+	case EntryConfig:
+		return "Config"
 	default:
 		return "Unknown"
 	}
@@ -87,6 +92,11 @@ type AppendEntriesArgs struct {
 	PrevLogTerm  uint64     // term of PrevLogIndex entry
 	Entries      []LogEntry // log entries to store (empty for heartbeat)
 	LeaderCommit uint64     // leader's commitIndex
+
+	// round is the leader's heartbeat round when it sent this (read.go).
+	// Local bookkeeping only: transports do not carry it, and the leader
+	// reads it from its own copy when the reply comes back.
+	round uint64
 }
 
 // AppendEntriesReply — Figure 2 "AppendEntries RPC / Results", plus the
@@ -106,22 +116,35 @@ type AppendEntriesReply struct {
 }
 
 // InstallSnapshotArgs — Figure 13 "InstallSnapshot RPC / Arguments".
-//
-// The core always sends the whole snapshot in one call (Data is complete).
-// Chunking via Figure 13's offset/done fields is a transport concern: the
-// gRPC transport streams Data in chunks and reassembles it before invoking
-// the Handler. Keeping chunking out of raft/ keeps the event loop simple.
+// The core sends a snapshot in chunks of at most Config.SnapshotChunkSize,
+// one RPC each, so no single message has to hold the whole state.
 type InstallSnapshotArgs struct {
 	Term              uint64 // leader's term
 	LeaderID          NodeID // so follower can redirect clients
 	LastIncludedIndex uint64 // the snapshot replaces all entries up through and including this index
 	LastIncludedTerm  uint64 // term of LastIncludedIndex
-	Data              []byte // complete serialized state-machine snapshot
+	Offset            uint64 // byte offset where chunk is positioned in the snapshot file
+	Data              []byte // raw bytes of the snapshot chunk, starting at offset
+	Done              bool   // true if this is the last chunk
+	// Config is the encoded configuration as of LastIncludedIndex (§4.1).
+	Config []byte
+
+	round uint64 // leader's heartbeat round (read.go); local only, like AppendEntriesArgs.round
 }
 
-// InstallSnapshotReply — Figure 13 "InstallSnapshot RPC / Results".
+// InstallSnapshotReply — Figure 13 "InstallSnapshot RPC / Results", plus
+// two fields (not in Figure 13) that make chunk transfer self-correcting.
 type InstallSnapshotReply struct {
 	Term uint64 // currentTerm, for leader to update itself
+
+	// NextOffset is the next byte the follower expects: past the chunk
+	// just accepted, or what it already holds after a duplicate or a gap,
+	// or 0 if it is not receiving this snapshot (e.g. it restarted).
+	NextOffset uint64
+	// Installed: the follower now holds the snapshot's state (it just
+	// installed it, or its commitIndex already covered it). The leader
+	// may continue with the entries after LastIncludedIndex.
+	Installed bool
 }
 
 // Clone methods are nil-safe deep copies. Transports that do not serialize
@@ -172,6 +195,7 @@ func (a *InstallSnapshotArgs) Clone() *InstallSnapshotArgs {
 	}
 	c := *a
 	c.Data = cloneBytes(a.Data)
+	c.Config = cloneBytes(a.Config)
 	return &c
 }
 

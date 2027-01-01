@@ -2,6 +2,8 @@ package raft
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -33,12 +35,20 @@ func (r Role) String() string {
 	}
 }
 
+// sent is one outstanding message: when it went and the index of its last
+// entry (0 for a snapshot chunk).
+type sent struct {
+	at   time.Time
+	last uint64
+}
+
 // message is an outbound RPC request produced by the core. Exactly one
 // payload field is set.
 type message struct {
 	to NodeID
 	rv *RequestVoteArgs
 	ae *AppendEntriesArgs
+	is *InstallSnapshotArgs
 }
 
 // fatalError wraps a Storage failure. The core panics with it so that no
@@ -60,9 +70,21 @@ func (f fatalError) Unwrap() error { return f.err }
 //     returns, so nothing leaves the node before it is durable.
 type core struct {
 	id    NodeID
-	peers []NodeID // all other members (excludes id)
+	peers []NodeID // all other members, voters and learners (excludes id)
 	cfg   *Config
 	store Storage
+
+	// Membership (membership.go): the latest configuration in the log, the
+	// index of its entry, and the configuration as of snapIndex.
+	conf      Configuration
+	confIndex uint64
+	snapConf  Configuration
+	confDirty bool // conf changed since the driver last looked
+	// Leader only.
+	catchUp    map[NodeID]*catchUp
+	lastAck    map[NodeID]time.Time // last reply in this term
+	electedAt  time.Time
+	leaseFloor uint64 // heartbeat rounds before this one do not renew the lease
 
 	// Fig2 "Persistent state on all servers" (mirrored in Storage).
 	currentTerm uint64
@@ -71,6 +93,18 @@ type core struct {
 	log       []LogEntry
 	snapIndex uint64 // LastIncludedIndex of the snapshot (0 if none)
 	snapTerm  uint64
+	snapData  []byte // the snapshot itself, for followers that need it
+	logBytes  uint64 // approximate memory held by log (entrySize)
+
+	// Snapshot transfer (snapshot.go): per follower on a leader, and the
+	// one being received on a follower.
+	snapSend map[NodeID]*snapTransfer
+	incoming *incomingSnap
+	// Flow control (leader): the outstanding entries or snapshot chunk to
+	// each follower; absent if none.
+	outstanding map[NodeID]sent
+	// Pipelining (pipeline.go): per follower on a leader.
+	pipe map[NodeID]*progress
 
 	// Fig2 "Volatile state on all servers".
 	commitIndex uint64 // highest log entry known to be committed
@@ -91,18 +125,28 @@ type core struct {
 
 	out     []message
 	applies []ApplyMsg
+
+	// Linearizable reads (read.go). readRound counts heartbeat rounds;
+	// ackedRound is the latest round each peer acknowledged in this term.
+	readRound  uint64
+	roundSent  [readRingSize]roundStamp
+	ackedRound map[NodeID]uint64
+	reads      []pendingRead
+	readsDone  []readResult
+	leaseUntil time.Time // lease reads: no other leader can exist before this
+	voteFence  time.Time // lease mode: grant no vote before this
+
+	// Observability counters (Status); never read by the protocol.
+	electionsStarted uint64
+	electionsWon     uint64
+	leaderChanges    uint64
+	leaderSeenTerm   uint64 // the last term in which we learned a leader
 }
 
 func newCore(cfg *Config, st PersistentState, now time.Time) *core {
-	peers := make([]NodeID, 0, len(cfg.Peers)-1)
-	for _, p := range cfg.Peers {
-		if p != cfg.ID {
-			peers = append(peers, p)
-		}
-	}
 	c := &core{
 		id:          cfg.ID,
-		peers:       peers,
+		snapConf:    bootstrapConfig(cfg),
 		cfg:         cfg,
 		store:       cfg.Storage,
 		currentTerm: st.HardState.CurrentTerm,
@@ -111,11 +155,25 @@ func newCore(cfg *Config, st PersistentState, now time.Time) *core {
 		role:        Follower, // Fig2/Followers: servers start as followers (§5.2)
 		now:         now,
 	}
-	if st.Snapshot != nil {
-		c.snapIndex, c.snapTerm = st.Snapshot.LastIncludedIndex, st.Snapshot.LastIncludedTerm
+	for _, e := range c.log {
+		c.logBytes += entrySize(e)
+	}
+	if s := st.Snapshot; s != nil {
+		c.snapIndex, c.snapTerm, c.snapData = s.LastIncludedIndex, s.LastIncludedTerm, s.Data
+		if len(s.Config) > 0 {
+			c.snapConf = mustDecodeConfiguration(s.Config)
+		}
 		// Everything in the snapshot is committed and applied by definition.
 		c.commitIndex, c.lastApplied = c.snapIndex, c.snapIndex
+		// ApplyMsg rule 3: a new apply channel starts with the snapshot.
+		c.applies = append(c.applies, ApplyMsg{Kind: ApplySnapshot, Index: s.LastIncludedIndex, Term: s.LastIncludedTerm, Snapshot: cloneBytes(s.Data)})
 	}
+	if cfg.LeaseReads {
+		// We may have acked a leader just before crashing: refuse votes
+		// for a minimum election timeout after boot, as if we just had.
+		c.voteFence = now.Add(cfg.ElectionTimeoutMin)
+	}
+	c.reloadConfig()
 	c.resetElectionTimer()
 	return c
 }
@@ -137,6 +195,7 @@ func (c *core) tick() {
 			// Fig2/Leaders.1: "repeat during idle periods to prevent election timeouts (§5.2)"
 			c.broadcastAppend()
 		}
+		c.expireReads()
 		return
 	}
 	if !c.now.Before(c.electionDeadline) {
@@ -144,6 +203,10 @@ func (c *core) tick() {
 		// AppendEntries RPC from current leader or granting vote to
 		// candidate: convert to candidate."
 		// Fig2/Candidates.4: "If election timeout elapses: start new election."
+		if !c.mayCampaign() {
+			c.resetElectionTimer() // a learner, or not (or no longer) a member
+			return
+		}
 		if c.cfg.PreVote {
 			c.startPreVote()
 		} else {
@@ -178,7 +241,10 @@ func (c *core) becomeFollower(leader NodeID) {
 	c.leader = leader
 	c.votes = nil
 	c.nextIndex, c.matchIndex = nil, nil
+	c.catchUp, c.lastAck = nil, nil
 	if wasLeader {
+		c.dropReads()
+		c.snapSend, c.outstanding, c.pipe = nil, nil, nil // a deposed leader sends nothing more
 		// Leaders run no election timer; arm one now. For (pre-)candidates
 		// the running timer is kept: Fig2/Followers.2 resets it only on
 		// AppendEntries from the leader or on granting a vote.
@@ -200,6 +266,9 @@ func (c *core) startPreVote() {
 	}
 	lastIndex, lastTerm := c.lastLog()
 	for _, p := range c.peers {
+		if !c.conf.IsVoter(p) {
+			continue
+		}
 		c.send(message{to: p, rv: &RequestVoteArgs{
 			Term:         c.currentTerm + 1, // the term we WOULD campaign in
 			CandidateID:  c.id,
@@ -219,6 +288,7 @@ func (c *core) startElection() {
 	c.currentTerm++
 	c.votedFor = c.id
 	c.persistState() // durable BEFORE any RequestVote leaves (driver contract)
+	c.electionsStarted++
 	c.votes = map[NodeID]bool{c.id: true}
 	c.resetElectionTimer()
 	if c.hasQuorum() { // single-node cluster
@@ -227,6 +297,9 @@ func (c *core) startElection() {
 	}
 	lastIndex, lastTerm := c.lastLog()
 	for _, p := range c.peers {
+		if !c.conf.IsVoter(p) {
+			continue
+		}
 		c.send(message{to: p, rv: &RequestVoteArgs{
 			Term:         c.currentTerm,
 			CandidateID:  c.id,
@@ -242,14 +315,22 @@ func (c *core) startElection() {
 func (c *core) becomeLeader() {
 	c.role = Leader
 	c.leader = c.id
+	c.electionsWon++
+	c.sawLeader()
 	c.votes = nil
 	// Fig2/State on leaders: nextIndex "initialized to leader last log
 	// index + 1", matchIndex "initialized to 0".
 	c.nextIndex = make(map[NodeID]uint64, len(c.peers))
 	c.matchIndex = make(map[NodeID]uint64, len(c.peers))
+	c.ackedRound = make(map[NodeID]uint64, len(c.peers))
+	c.snapSend = map[NodeID]*snapTransfer{}
+	c.pipe = map[NodeID]*progress{}
+	c.outstanding = make(map[NodeID]sent, len(c.peers))
+	c.catchUp = make(map[NodeID]*catchUp, len(c.peers))
+	c.lastAck = make(map[NodeID]time.Time, len(c.peers))
+	c.electedAt, c.leaseFloor = c.now, 0
 	for _, p := range c.peers {
-		c.nextIndex[p] = c.lastIndex() + 1
-		c.matchIndex[p] = 0
+		c.trackPeer(p)
 	}
 	// §8: "each leader commit a blank no-op entry into the log at the start
 	// of its term". Entries from earlier terms can only be committed
@@ -296,6 +377,21 @@ func (c *core) proposeBatch(cmds [][]byte) (first, term uint64, ok bool) {
 func (c *core) handleRequestVote(args *RequestVoteArgs) *RequestVoteReply {
 	if args.PreVote {
 		return c.handlePreVote(args)
+	}
+	if !c.conf.IsVoter(args.CandidateID) && c.leaderActive() {
+		// §4.2.3: a removed server that does not know it was removed times
+		// out and campaigns for ever. While there is a working leader, do
+		// not let it push up our term. Voters are judged by Figure 2 alone,
+		// and servers grant votes whether or not they are voters themselves
+		// (§4.2.2): the candidate counts only its own voters.
+		return &RequestVoteReply{Term: c.currentTerm}
+	}
+	if args.Term > c.currentTerm && c.voteFenced() {
+		// Lease mode (thesis §4.2.3): we heard from a leader less than a
+		// minimum election timeout ago, so it may hold a read lease.
+		// Neither adopt the term nor vote. Ordinary Raft has no such rule,
+		// which is why leases are opt-in.
+		return &RequestVoteReply{Term: c.currentTerm}
 	}
 	c.maybeStepDown(args.Term) // Fig2/AllServers.2
 
@@ -412,7 +508,9 @@ func (c *core) handleAppendEntries(args *AppendEntriesArgs) *AppendEntriesReply 
 		c.becomeFollower(args.LeaderID)
 	}
 	c.leader = args.LeaderID
+	c.sawLeader()
 	c.lastLeaderContact = c.now
+	c.voteFence = c.now.Add(c.cfg.ElectionTimeoutMin)
 	// Fig2/Followers.2: AppendEntries from the current leader resets the
 	// election timer.
 	c.resetElectionTimer()
@@ -482,25 +580,77 @@ func (c *core) handleAppendEntries(args *AppendEntriesArgs) *AppendEntriesReply 
 // ---- AppendEntries: leader side ---------------------------------------------------
 
 // broadcastAppend sends AppendEntries to every peer: entries from its
-// nextIndex if it is behind, an empty heartbeat otherwise.
+// nextIndex if it is behind, an empty heartbeat otherwise. It always sends,
+// whatever is outstanding: heartbeats keep followers' timers reset, carry
+// read rounds, and retransmit whatever was lost.
 func (c *core) broadcastAppend() {
+	c.startRound()
 	for _, p := range c.peers {
-		c.sendAppend(p)
+		c.forceAppend(p)
 	}
 	c.heartbeatDeadline = c.now.Add(c.cfg.HeartbeatInterval)
 }
 
+// sendAppend sends `to` what it needs next, unless a message to it is
+// still outstanding: then the entries go out when its reply arrives
+// (handleAppendEntriesReply calls back here), batched with whatever else
+// was proposed meanwhile. Without this window, every proposal and every
+// reply under load spawns another RPC that carries the same entries again,
+// replies queue up faster than the leader drains them, and replication
+// collapses. An outstanding message is presumed lost after RPCTimeout.
+func (c *core) sendAppend(to NodeID) {
+	if pr := c.progress(to); pr != nil && pr.replicating {
+		c.fillWindow(to, pr)
+		return
+	}
+	if s, ok := c.outstanding[to]; ok && c.now.Before(s.at.Add(c.cfg.RPCTimeout)) {
+		return
+	}
+	c.forceAppend(to)
+}
+
+// replied marks the outstanding message to `from` as answered.
+func (c *core) replied(from NodeID) { delete(c.outstanding, from) }
+
 // sendAppend implements Fig2/Leaders.3: "If last log index ≥ nextIndex for
 // a follower: send AppendEntries RPC with log entries starting at nextIndex".
-func (c *core) sendAppend(to NodeID) {
+func (c *core) forceAppend(to NodeID) {
+	if pr := c.progress(to); pr != nil && pr.replicating {
+		c.fillWindow(to, pr)
+		if pr.replicating {
+			c.sendHeartbeat(to)
+		}
+		return
+	}
+	if c.outstanding == nil {
+		c.outstanding = map[NodeID]sent{}
+	}
 	next := c.nextIndex[to]
 	prev := next - 1
 	if prev < c.snapIndex {
-		// The entries this follower needs were compacted: it needs
-		// InstallSnapshot (Phase 4). Unreachable until snapshots exist.
-		panic(fmt.Sprintf("raft: %s needs entries before snapshot index %d (InstallSnapshot not implemented)", to, c.snapIndex))
+		// The entries this follower needs were compacted (§7): send the
+		// snapshot instead.
+		c.outstanding[to] = sent{at: c.now}
+		c.sendSnapshot(to)
+		return
 	}
+	delete(c.snapSend, to) // caught up by entries (e.g. after a reset)
 	end := min(c.lastIndex(), prev+uint64(c.cfg.MaxEntriesPerAppend))
+	if s, ok := c.outstanding[to]; ok && s.last > prev && s.last <= c.lastIndex() && c.now.Before(s.at.Add(c.cfg.RPCTimeout)) {
+		// A heartbeat or read round while entries are outstanding
+		// retransmits exactly those. Sending more would move the range the
+		// window is waiting for, and it might never be released.
+		end = s.last
+	} else if end > prev {
+		c.outstanding[to] = sent{at: c.now, last: end}
+	} else {
+		delete(c.outstanding, to) // nothing to wait for
+	}
+	c.sendEntries(to, prev, end)
+}
+
+// sendEntries sends (prev, end] to `to`; end == prev is a heartbeat.
+func (c *core) sendEntries(to NodeID, prev, end uint64) {
 	c.send(message{to: to, ae: &AppendEntriesArgs{
 		Term:         c.currentTerm,
 		LeaderID:     c.id,
@@ -508,8 +658,9 @@ func (c *core) sendAppend(to NodeID) {
 		PrevLogTerm:  c.termAt(prev),
 		// Cloned: c.log's backing array is reused after truncation, and the
 		// message is read by a sender goroutine after this call returns.
-		Entries:      CloneEntries(c.slice(next, end)),
+		Entries:      CloneEntries(c.slice(prev+1, end)),
 		LeaderCommit: c.commitIndex,
+		round:        c.readRound,
 	}})
 }
 
@@ -520,6 +671,14 @@ func (c *core) handleAppendEntriesReply(from NodeID, args *AppendEntriesArgs, re
 	if c.role != Leader || args.Term != c.currentTerm {
 		return // reply to a previous term's leadership
 	}
+	if _, ok := c.nextIndex[from]; !ok {
+		return // removed since we sent to it
+	}
+	c.lastAck[from] = c.now
+	defer c.startDeferredRound() // after nextIndex etc. are up to date
+	// Any reply in our term, success or not, shows `from` still accepted
+	// us as leader when it handled a message sent in args.round.
+	c.ackRound(from, args.round)
 
 	if reply.Success {
 		// Fig2/Leaders.3: "If successful: update nextIndex and matchIndex for
@@ -528,8 +687,19 @@ func (c *core) handleAppendEntriesReply(from NodeID, args *AppendEntriesArgs, re
 		match := args.PrevLogIndex + uint64(len(args.Entries))
 		c.matchIndex[from] = max(c.matchIndex[from], match)
 		c.nextIndex[from] = max(c.nextIndex[from], match+1)
+		// Only a reply that covers what was sent releases the window: not a
+		// heartbeat's, nor a late duplicate's.
+		if s, ok := c.outstanding[from]; ok && match >= s.last {
+			c.replied(from)
+		}
+		if pr := c.progress(from); pr != nil {
+			if _, waiting := c.outstanding[from]; pr.replicating || !waiting {
+				pr.ack(c.matchIndex[from])
+			}
+		}
+		c.advanceCatchUp(from)
 		c.advanceCommitIndex()
-		if c.nextIndex[from] <= c.lastIndex() {
+		if c.role == Leader && c.nextIndex[from] <= c.lastIndex() {
 			c.sendAppend(from) // more to send: don't wait for the heartbeat
 		}
 		return
@@ -537,8 +707,16 @@ func (c *core) handleAppendEntriesReply(from NodeID, args *AppendEntriesArgs, re
 
 	// Fig2/Leaders.3: "If AppendEntries fails because of log inconsistency:
 	// decrement nextIndex and retry (§5.3)". Ignore failures that answer an
-	// older probe than the one nextIndex reflects now.
-	if args.PrevLogIndex+1 != c.nextIndex[from] {
+	// older probe than the one nextIndex reflects now. While pipelining,
+	// nextIndex is ahead of every message in flight, so there a failure is
+	// old only if it probed at or below matchIndex.
+	pr := c.progress(from)
+	if pr != nil && pr.replicating {
+		if args.PrevLogIndex <= c.matchIndex[from] {
+			return
+		}
+		pr.stop() // something was lost or reordered: back to one at a time
+	} else if args.PrevLogIndex+1 != c.nextIndex[from] {
 		return
 	}
 	// Fast backtracking (§5.3, last paragraphs): skip the whole conflicting
@@ -555,6 +733,7 @@ func (c *core) handleAppendEntriesReply(from NodeID, args *AppendEntriesArgs, re
 	next = min(next, args.PrevLogIndex)
 	next = max(next, c.matchIndex[from]+1, 1)
 	c.nextIndex[from] = next
+	c.replied(from) // whatever was outstanding does not fit either
 	c.sendAppend(from)
 }
 
@@ -569,17 +748,14 @@ func (c *core) handleAppendEntriesReply(from NodeID, args *AppendEntriesArgs, re
 // Matching, once a current-term entry after them is.
 func (c *core) advanceCommitIndex() {
 	for n := c.lastIndex(); n > c.commitIndex; n-- {
-		if c.termAt(n) != c.currentTerm {
+		if c.termAt(n) != c.currentTerm && !bugOn(BugCommitOldTerm) {
 			return // terms only decrease going back; nothing older qualifies
 		}
-		replicas := 1 // ourselves
-		for _, p := range c.peers {
-			if c.matchIndex[p] >= n {
-				replicas++
-			}
-		}
-		if replicas > (len(c.peers)+1)/2 {
+		// Voters only. That includes ourselves only if we are one: a leader
+		// removing itself commits the change without counting itself.
+		if c.majority(func(id NodeID) bool { return id == c.id || c.matchIndex[id] >= n }) {
 			c.setCommitIndex(n)
+			c.stepDownIfRemoved()
 			return
 		}
 	}
@@ -607,86 +783,10 @@ func (c *core) setCommitIndex(n uint64) {
 			Kind: ApplyCommand, Index: e.Index, Term: e.Term, Command: cloneBytes(e.Data),
 		})
 	}
-}
-
-// ---- InstallSnapshot (term rules only until Phase 4) ------------------------
-
-func (c *core) handleInstallSnapshot(args *InstallSnapshotArgs) *InstallSnapshotReply {
-	c.maybeStepDown(args.Term) // Fig2/AllServers.2
-	// Fig13/InstallSnapshot.1: "Reply immediately if term < currentTerm".
-	// Rules 2–8 arrive in Phase 4; leaders do not send snapshots before then.
-	return &InstallSnapshotReply{Term: c.currentTerm}
+	c.checkReads() // reads may have been waiting for a current-term commit
 }
 
 // ---- log helpers ------------------------------------------------------------
-
-func (c *core) lastIndex() uint64 { return c.snapIndex + uint64(len(c.log)) }
-
-func (c *core) lastLog() (index, term uint64) {
-	i := c.lastIndex()
-	return i, c.termAt(i)
-}
-
-// termAt returns the term of entry i, which must be in [snapIndex, lastIndex].
-func (c *core) termAt(i uint64) uint64 {
-	if i == c.snapIndex {
-		return c.snapTerm
-	}
-	return c.entry(i).Term
-}
-
-// entry returns entry i, which must be in (snapIndex, lastIndex].
-func (c *core) entry(i uint64) LogEntry {
-	if i <= c.snapIndex || i > c.lastIndex() {
-		panic(fmt.Sprintf("raft: %s: entry %d outside (%d, %d]", c.id, i, c.snapIndex, c.lastIndex()))
-	}
-	return c.log[i-c.snapIndex-1]
-}
-
-// slice returns entries [from, to] (inclusive), sharing c.log's memory.
-func (c *core) slice(from, to uint64) []LogEntry {
-	if from > to {
-		return nil
-	}
-	return c.log[from-c.snapIndex-1 : to-c.snapIndex]
-}
-
-func (c *core) lastIndexOfTerm(term uint64) (uint64, bool) {
-	for i := c.lastIndex(); i > c.snapIndex; i-- {
-		switch t := c.termAt(i); {
-		case t == term:
-			return i, true
-		case t < term:
-			return 0, false
-		}
-	}
-	return 0, false
-}
-
-// appendLocal appends entries to the log, durably first.
-func (c *core) appendLocal(entries ...LogEntry) {
-	if len(entries) == 0 {
-		return
-	}
-	if err := c.store.AppendLog(entries); err != nil {
-		panic(fatalError{err})
-	}
-	c.log = append(c.log, entries...)
-}
-
-// truncateFrom deletes entries with Index >= from, durably first.
-func (c *core) truncateFrom(from uint64) {
-	if from <= c.commitIndex {
-		// Leader Completeness (§5.4) guarantees a leader's log contains every
-		// committed entry, so a conflict can never reach one. If it does,
-		// safety is already lost: stop rather than un-commit.
-		panic(fmt.Sprintf("raft: %s asked to truncate committed entry %d (commitIndex %d)", c.id, from, c.commitIndex))
-	}
-	if err := c.store.TruncateLog(from); err != nil {
-		panic(fatalError{err})
-	}
-	c.log = c.log[:from-c.snapIndex-1]
-}
 
 // ---- misc ---------------------------------------------------------------
 
@@ -706,13 +806,27 @@ func (c *core) takeApplies() []ApplyMsg {
 	return a
 }
 
-func (c *core) hasQuorum() bool { return len(c.votes) > (len(c.peers)+1)/2 }
+func (c *core) hasQuorum() bool { return c.majority(func(id NodeID) bool { return c.votes[id] }) }
 
 // persistState writes currentTerm and votedFor. Fig2: "Updated on stable
 // storage before responding to RPCs".
 func (c *core) persistState() {
-	if err := c.store.SaveState(c.currentTerm, c.votedFor); err != nil {
+	vote := c.votedFor
+	if bugOn(BugForgetVote) {
+		vote = None
+	}
+	if err := c.store.SaveState(c.currentTerm, vote); err != nil {
 		panic(fatalError{err})
+	}
+}
+
+// sawLeader counts a leader change the first time this node learns of a
+// leader in a term: there is at most one leader per term (Election
+// Safety), so every new leader comes with a new term.
+func (c *core) sawLeader() {
+	if c.leader != None && c.leaderSeenTerm < c.currentTerm {
+		c.leaderSeenTerm = c.currentTerm
+		c.leaderChanges++
 	}
 }
 
@@ -726,11 +840,35 @@ type Status struct {
 	LastIndex   uint64
 	CommitIndex uint64
 	LastApplied uint64
+	// Snapshot and log size, for observability and memory tests.
+	SnapshotIndex uint64
+	LogEntries    int
+	LogBytes      uint64
+	// Match is the leader's matchIndex for each other server (nil unless
+	// Role is Leader): how far each follower's log is known to agree.
+	Match map[NodeID]uint64
+	// Members is the configuration in force and ConfigIndex the index of
+	// the entry (or snapshot) that set it.
+	Members     []Member
+	ConfigIndex uint64
+	// Counters since this node started (they reset on restart):
+	// elections it started (became Candidate), elections it won, and
+	// leaders it has learned of, itself included.
+	ElectionsStarted uint64
+	ElectionsWon     uint64
+	LeaderChanges    uint64
 }
 
 func (c *core) status() Status {
-	return Status{
+	s := Status{
 		ID: c.id, Role: c.role, Term: c.currentTerm, Leader: c.leader, VotedFor: c.votedFor,
 		LastIndex: c.lastIndex(), CommitIndex: c.commitIndex, LastApplied: c.lastApplied,
+		SnapshotIndex: c.snapIndex, LogEntries: len(c.log), LogBytes: c.logBytes,
+		ElectionsStarted: c.electionsStarted, ElectionsWon: c.electionsWon, LeaderChanges: c.leaderChanges,
+		Members: slices.Clone(c.conf.Members), ConfigIndex: c.confIndex,
 	}
+	if c.role == Leader {
+		s.Match = maps.Clone(c.matchIndex)
+	}
+	return s
 }

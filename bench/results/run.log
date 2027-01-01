@@ -1,0 +1,68 @@
+n=3 write  baseline               rate=0           342 ops/s  p50 164.9  p99 431.6 ms  err 0
+n=3 write  +append batching       rate=0           549 ops/s  p50 116.4  p99 139.4 ms  err 0
+n=3 write  +pipelining            rate=0           474 ops/s  p50 132.4  p99 185.1 ms  err 0
+n=3 write  +group fsync           rate=0          8181 ops/s  p50 7.4  p99 15.3 ms  err 0
+n=3 write  +readindex batching    rate=0          5177 ops/s  p50 7.7  p99 23.3 ms  err 0
+n=3 write  all -append batching   rate=0           518 ops/s  p50 95.2  p99 1144.8 ms  err 0
+n=3 write  all -pipelining        rate=0          7931 ops/s  p50 6.6  p99 22.3 ms  err 0
+n=3 write  all -group fsync       rate=0           766 ops/s  p50 82.2  p99 113.9 ms  err 0
+n=3 mixed  baseline               rate=0          1096 ops/s  p50 4.0  p99 159.2 ms  err 0
+n=3 mixed  +append batching       rate=0          1198 ops/s  p50 55.7  p99 109.6 ms  err 0
+n=3 mixed  +pipelining            rate=0          1652 ops/s  p50 40.0  p99 72.6 ms  err 0
+n=3 mixed  +group fsync           rate=0          4379 ops/s  p50 11.2  p99 27.6 ms  err 0
+n=3 mixed  +readindex batching    rate=0          7129 ops/s  p50 8.3  p99 24.3 ms  err 0
+n=3 mixed  all -append batching   rate=0          1649 ops/s  p50 17.5  p99 165.1 ms  err 0
+n=3 mixed  all -pipelining        rate=0          9144 ops/s  p50 7.5  p99 12.7 ms  err 0
+n=3 mixed  all -group fsync       rate=0          1209 ops/s  p50 51.2  p99 100.7 ms  err 0
+n=3 read   baseline               rate=0         10120 ops/s  p50 6.3  p99 8.0 ms  err 0
+n=3 read   +append batching       rate=0         10160 ops/s  p50 6.2  p99 7.9 ms  err 0
+n=3 read   +pipelining            rate=0         10200 ops/s  p50 6.2  p99 7.9 ms  err 0
+n=3 read   +group fsync           rate=0         10096 ops/s  p50 6.3  p99 8.0 ms  err 0
+n=3 read   +readindex batching    rate=0         40699 ops/s  p50 1.4  p99 3.8 ms  err 0
+n=3 read   all -append batching   rate=0         40758 ops/s  p50 1.4  p99 3.8 ms  err 0
+n=3 read   all -pipelining        rate=0         40774 ops/s  p50 1.4  p99 3.8 ms  err 0
+n=3 read   all -group fsync       rate=0         40982 ops/s  p50 1.4  p99 3.8 ms  err 0
+n=5 write  baseline               rate=0           408 ops/s  p50 151.4  p99 191.7 ms  err 0
+n=5 write  +append batching       rate=0           670 ops/s  p50 93.8  p99 113.7 ms  err 0
+n=5 write  +pipelining            rate=0           632 ops/s  p50 99.9  p99 147.5 ms  err 0
+n=5 write  +group fsync           rate=0          5661 ops/s  p50 11.2  p99 14.7 ms  err 0
+n=5 write  +readindex batching    rate=0          3648 ops/s  p50 17.5  p99 21.3 ms  err 0
+n=5 write  all -append batching   rate=0           631 ops/s  p50 73.0  p99 550.9 ms  err 0
+n=5 write  all -pipelining        rate=0          9848 ops/s  p50 6.2  p99 12.8 ms  err 0
+n=5 write  all -group fsync       rate=0           857 ops/s  p50 74.2  p99 107.8 ms  err 0
+n=5 mixed  baseline               rate=0           959 ops/s  p50 4.3  p99 161.9 ms  err 0
+n=5 mixed  +append batching       rate=0          1165 ops/s  p50 58.3  p99 94.0 ms  err 0
+n=5 mixed  +pipelining            rate=0          1560 ops/s  p50 41.3  p99 67.5 ms  err 0
+n=5 mixed  +group fsync           rate=0          3676 ops/s  p50 19.6  p99 29.8 ms  err 0
+n=5 mixed  +readindex batching    rate=0          8094 ops/s  p50 8.0  p99 12.5 ms  err 0
+n=5 mixed  all -append batching   rate=0          1088 ops/s  p50 23.7  p99 224.8 ms  err 0
+n=5 mixed  all -pipelining        rate=0          9946 ops/s  p50 6.9  p99 10.1 ms  err 0
+n=5 mixed  all -group fsync       rate=0           938 ops/s  p50 65.2  p99 143.2 ms  err 0
+n=5 read   baseline               rate=0          8678 ops/s  p50 7.4  p99 9.8 ms  err 0
+n=5 read   +append batching       rate=0          8735 ops/s  p50 7.3  p99 9.5 ms  err 0
+n=5 read   +pipelining            rate=0          8761 ops/s  p50 7.3  p99 9.3 ms  err 0
+n=5 read   +group fsync           rate=0          8731 ops/s  p50 7.3  p99 9.7 ms  err 0
+n=5 read   +readindex batching    rate=0         37391 ops/s  p50 1.5  p99 4.2 ms  err 0
+n=5 read   all -append batching   rate=0         37199 ops/s  p50 1.5  p99 4.2 ms  err 0
+n=5 read   all -pipelining        rate=0         37254 ops/s  p50 1.5  p99 4.2 ms  err 0
+n=5 read   all -group fsync       rate=0         37059 ops/s  p50 1.5  p99 4.3 ms  err 0
+n=3 mixed  baseline               rate=500         494 ops/s  p50 2.7  p99 11.5 ms  err 0
+n=3 mixed  +readindex batching    rate=500         496 ops/s  p50 3.4  p99 14.3 ms  err 0
+n=3 mixed  baseline               rate=2000        550 ops/s  p50 6127.6  p99 7970.8 ms  err 0
+n=3 mixed  +readindex batching    rate=2000       1983 ops/s  p50 8.2  p99 25.3 ms  err 0
+n=3 mixed  baseline               rate=8000          0 ops/s  p50 0.0  p99 0.0 ms  err 0
+n=3 mixed  +readindex batching    rate=8000       8007 ops/s  p50 9.2  p99 17.8 ms  err 0
+n=5 mixed  baseline               rate=500         500 ops/s  p50 15.8  p99 136.6 ms  err 0
+n=5 mixed  +readindex batching    rate=500         496 ops/s  p50 3.1  p99 8.6 ms  err 0
+n=5 mixed  baseline               rate=2000        773 ops/s  p50 4489.2  p99 6737.9 ms  err 0
+n=5 mixed  +readindex batching    rate=2000       2001 ops/s  p50 15.2  p99 30.4 ms  err 0
+n=5 mixed  baseline               rate=8000          0 ops/s  p50 0.0  p99 0.0 ms  err 0
+n=5 mixed  +readindex batching    rate=8000       4447 ops/s  p50 3485.7  p99 4841.5 ms  err 0
+open n=3 write rate=5552 p99=[32.127, 22.255, 39.199, 119.551, 28.911]
+open n=3 mixed rate=6400 p99=[21.311, 16.479, 39.327, 31.087, 119.231]
+open n=3 read rate=28542 p99=[3.613, 3.951, 3.837, 3.719, 3.713]
+open n=5 write rate=6894 p99=[14.719, 13.711, 15.847, 1286.143, 16.111]
+open n=5 mixed rate=6962 p99=[1108.991, 328.191, 901.119, 48.799, 1101.823]
+open n=5 read rate=26078 p99=[4.015, 4.061, 4.379, 4.391, 4.045]
+write: 11443 ops/s while profiling
+read: 40992 ops/s while profiling

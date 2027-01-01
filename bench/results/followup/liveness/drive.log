@@ -1,0 +1,10 @@
+run-01: 671 ops/s p50=105.087 p99=683.519 max=1198.079 err=0 unfinished=0 leader n2, term 1 -> n2, term 1 stalled=False 
+run-02: 969 ops/s p50=40.639 p99=235.391 max=4280.319 err=0 unfinished=0 leader n1, term 1 -> n1, term 1 stalled=False 
+run-03: 845 ops/s p50=26.767 p99=304.895 max=3112.959 err=0 unfinished=0 leader n1, term 1 -> n1, term 1 stalled=False 
+run-04: 1062 ops/s p50=36.575 p99=301.055 max=5627.903 err=0 unfinished=0 leader n2, term 1 -> n2, term 1 stalled=False 
+run-05: 879 ops/s p50=58.431 p99=361.215 max=5980.159 err=0 unfinished=0 leader n1, term 1 -> n1, term 1 stalled=True 
+run-06: 849 ops/s p50=32.127 p99=317.695 max=6410.239 err=0 unfinished=0 leader n2, term 1 -> n2, term 1 stalled=True 
+run-07: 1142 ops/s p50=54.335 p99=218.751 max=6504.447 err=0 unfinished=0 leader n2, term 1 -> n2, term 1 stalled=False 
+run-08: 898 ops/s p50=60.415 p99=474.367 max=6434.815 err=0 unfinished=0 leader n2, term 1 -> n2, term 1 stalled=False 
+run-09: 1304 ops/s p50=18.607 p99=167.551 max=6488.063 err=0 unfinished=0 leader n3, term 1 -> n3, term 1 stalled=False 
+run-10: 1083 ops/s p50=35.327 p99=230.783 max=6594.559 err=0 unfinished=0 leader n1, term 1 -> n1, term 1 stalled=False 

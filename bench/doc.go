@@ -1,2 +1,2 @@
-// Package bench is the load generator (Phase 7).
+// Package bench is the load generator (Phase 9).
 package bench

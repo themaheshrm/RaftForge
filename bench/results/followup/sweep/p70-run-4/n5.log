@@ -1,0 +1,76 @@
+time=2027-01-01T18:05:27.243Z level=INFO msg="raftkv started" node=n5 grpc=127.0.0.1:7715 peers="n1=127.0.0.1:7711,n2=127.0.0.1:7712,n3=127.0.0.1:7713,n4=127.0.0.1:7714,n5=127.0.0.1:7715" data_dir=/home/mahesh/raftkv-followup/sweep-20270101-175910/data/run-km6_rmm7/n5 http=127.0.0.1:7725
+gc 1 @0.105s 0%: 0.19+1.3+0.008 ms clock, 2.2+0.40/2.7/1.0+0.10 ms cpu, 3->3->1 MB, 4 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 2 @1.627s 0%: 0.10+0.53+0.005 ms clock, 1.2+0/1.2/0.51+0.060 ms cpu, 3->3->1 MB, 4 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 3 @1.727s 0%: 0.12+0.68+0.087 ms clock, 1.5+0.098/1.5/0.38+1.0 ms cpu, 3->3->1 MB, 4 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 4 @1.835s 0%: 0.78+0.24+0.023 ms clock, 9.4+0.18/1.0/1.0+0.28 ms cpu, 3->4->2 MB, 4 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826729298 n=138 total_us=350175 max_us=9356
+gc 5 @2.077s 0%: 0.73+3.2+0.006 ms clock, 8.7+0/4.6/1.3+0.083 ms cpu, 4->4->2 MB, 4 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 6 @2.437s 0%: 0.55+1.3+0.006 ms clock, 6.7+0.47/2.5/1.0+0.076 ms cpu, 4->4->2 MB, 4 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 7 @2.647s 0%: 0.68+0.37+0.078 ms clock, 8.2+0/1.6/0.81+0.94 ms cpu, 4->4->2 MB, 4 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 8 @2.859s 0%: 0.28+1.0+0.005 ms clock, 3.3+0.055/1.6/0.32+0.063 ms cpu, 4->4->2 MB, 5 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 9 @3.036s 0%: 0.19+1.4+0.010 ms clock, 2.3+0.25/2.4/0.49+0.12 ms cpu, 5->5->2 MB, 5 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826730298 n=112 total_us=501464 max_us=29547
+gc 10 @3.225s 0%: 0.14+0.68+0.009 ms clock, 1.6+0.19/1.3/0.44+0.11 ms cpu, 5->5->2 MB, 5 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 11 @3.546s 0%: 0.14+1.3+0.006 ms clock, 1.7+0.041/1.6/0.56+0.074 ms cpu, 5->5->2 MB, 5 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 12 @3.808s 0%: 0.22+0.70+0.003 ms clock, 2.6+0.059/1.3/0.75+0.045 ms cpu, 5->5->2 MB, 5 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826731298 n=130 total_us=450708 max_us=10513
+gc 13 @4.097s 0%: 0.097+1.1+0.005 ms clock, 1.1+0.94/1.0/0.43+0.063 ms cpu, 5->6->3 MB, 6 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 14 @4.395s 0%: 0.15+0.58+0.003 ms clock, 1.8+0.069/0.75/1.2+0.042 ms cpu, 6->6->3 MB, 6 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 15 @4.747s 0%: 0.078+1.1+0.059 ms clock, 0.94+0/1.8/1.1+0.71 ms cpu, 6->7->3 MB, 7 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826732298 n=153 total_us=385929 max_us=4526
+gc 16 @5.179s 0%: 0.090+0.93+0.003 ms clock, 1.0+0.083/0.95/0.64+0.043 ms cpu, 7->7->3 MB, 7 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 17 @5.592s 0%: 0.14+0.84+0.004 ms clock, 1.7+0.082/1.6/0.29+0.055 ms cpu, 7->7->3 MB, 7 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 18 @5.970s 0%: 0.10+0.55+0.003 ms clock, 1.2+0.036/1.4/0.10+0.042 ms cpu, 7->7->3 MB, 7 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826733298 n=158 total_us=413523 max_us=15655
+gc 19 @6.397s 0%: 0.14+0.53+0.004 ms clock, 1.7+0/1.1/0.81+0.057 ms cpu, 7->8->4 MB, 8 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 20 @6.909s 0%: 0.19+0.65+0.025 ms clock, 2.3+0.16/1.1/0.52+0.30 ms cpu, 8->8->4 MB, 8 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826734298 n=162 total_us=414489 max_us=4270
+gc 21 @7.221s 0%: 0.19+0.80+0.003 ms clock, 2.3+0.19/1.8/0.14+0.038 ms cpu, 8->8->4 MB, 8 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 22 @7.807s 0%: 0.35+0.62+0.003 ms clock, 4.2+0.080/1.4/1.1+0.047 ms cpu, 9->9->4 MB, 9 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826735298 n=145 total_us=365419 max_us=8752
+fsync ts=1798826736298 n=6 total_us=551079 max_us=128280
+fsync ts=1798826737298 n=4 total_us=400646 max_us=205421
+fsync ts=1798826738298 n=5 total_us=523733 max_us=163999
+gc 23 @11.387s 0%: 0.15+0.63+0.033 ms clock, 1.8+0.29/1.5/0.64+0.39 ms cpu, 9->9->5 MB, 9 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826739298 n=6 total_us=564037 max_us=157695
+fsync ts=1798826740298 n=4 total_us=297092 max_us=94890
+fsync ts=1798826741298 n=19 total_us=433563 max_us=152010
+gc 24 @14.246s 0%: 0.18+0.82+0.005 ms clock, 2.2+0.089/0.81/1.6+0.067 ms cpu, 10->10->5 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 25 @14.670s 0%: 0.11+0.56+0.003 ms clock, 1.3+0.065/1.3/0.61+0.040 ms cpu, 10->10->5 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826742298 n=182 total_us=472140 max_us=22654
+gc 26 @15.081s 0%: 0.10+1.0+0.005 ms clock, 1.2+0.040/1.6/0.76+0.060 ms cpu, 10->10->5 MB, 11 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 27 @15.375s 0%: 0.10+1.5+0.003 ms clock, 1.2+0.15/1.2/0.43+0.043 ms cpu, 11->11->6 MB, 11 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 28 @15.899s 0%: 0.53+1.1+0.003 ms clock, 6.3+0/2.1/0.39+0.040 ms cpu, 12->12->6 MB, 12 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826743298 n=213 total_us=484653 max_us=4137
+gc 29 @16.356s 0%: 0.075+1.3+0.003 ms clock, 0.90+0.13/1.3/1.3+0.041 ms cpu, 12->12->6 MB, 12 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 30 @16.757s 0%: 1.0+0.53+0.003 ms clock, 12+0.063/1.4/0.63+0.038 ms cpu, 13->13->7 MB, 13 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826744298 n=201 total_us=473272 max_us=10670
+gc 31 @17.394s 0%: 0.078+1.0+0.003 ms clock, 0.94+0.23/1.6/0.78+0.042 ms cpu, 14->14->7 MB, 14 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 32 @18.026s 0%: 1.3+0.28+0.052 ms clock, 16+0/3.3/0+0.62 ms cpu, 15->15->7 MB, 15 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826745298 n=212 total_us=484350 max_us=4724
+gc 33 @18.494s 0%: 0.10+1.5+0.004 ms clock, 1.2+0.33/2.5/0.99+0.053 ms cpu, 15->15->8 MB, 16 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826746298 n=217 total_us=480443 max_us=3822
+gc 34 @19.196s 0%: 0.43+0.80+0.003 ms clock, 5.1+0/2.5/0.31+0.045 ms cpu, 17->17->8 MB, 17 MB goal, 0 MB stacks, 0 MB globals, 12 P
+gc 35 @20.020s 0%: 0.10+0.87+0.003 ms clock, 1.2+0.051/1.1/1.3+0.044 ms cpu, 17->17->9 MB, 18 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826747298 n=200 total_us=480668 max_us=25097
+gc 36 @20.543s 0%: 0.31+0.50+0.004 ms clock, 3.7+0.20/1.3/1.0+0.057 ms cpu, 18->18->10 MB, 19 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826748298 n=217 total_us=492424 max_us=3823
+gc 37 @21.427s 0%: 0.62+0.87+0.005 ms clock, 7.5+0.19/2.2/0.40+0.062 ms cpu, 20->20->10 MB, 20 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826749298 n=194 total_us=458464 max_us=4601
+gc 38 @22.683s 0%: 0.50+0.66+0.044 ms clock, 6.0+0.32/1.3/1.2+0.53 ms cpu, 21->21->11 MB, 21 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826750298 n=157 total_us=423257 max_us=19585
+gc 39 @24.027s 0%: 0.11+4.4+0.004 ms clock, 1.4+0/5.9/0.63+0.058 ms cpu, 23->23->14 MB, 23 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826751298 n=162 total_us=399967 max_us=3878
+fsync ts=1798826752298 n=161 total_us=404571 max_us=3833
+fsync ts=1798826753298 n=149 total_us=414698 max_us=18176
+gc 40 @26.145s 0%: 0.50+1.1+0.008 ms clock, 6.0+0/2.2/0.83+0.10 ms cpu, 28->28->13 MB, 29 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826754298 n=157 total_us=399101 max_us=4765
+gc 41 @27.953s 0%: 0.40+1.6+0.004 ms clock, 4.9+0.061/2.9/1.7+0.048 ms cpu, 25->25->13 MB, 26 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826755298 n=153 total_us=411694 max_us=11380
+fsync ts=1798826756298 n=141 total_us=416556 max_us=21222
+gc 42 @29.834s 0%: 0.11+5.4+0.006 ms clock, 1.4+0.59/8.3/0.33+0.081 ms cpu, 30->30->17 MB, 30 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826757298 n=137 total_us=405676 max_us=5772
+fsync ts=1798826758298 n=141 total_us=408509 max_us=4543
+fsync ts=1798826759298 n=146 total_us=400746 max_us=8743
+gc 43 @32.374s 0%: 0.15+0.81+0.005 ms clock, 1.8+0.21/1.7/2.0+0.060 ms cpu, 34->34->15 MB, 35 MB goal, 0 MB stacks, 0 MB globals, 12 P
+fsync ts=1798826760298 n=140 total_us=384524 max_us=9503

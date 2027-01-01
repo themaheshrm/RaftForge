@@ -1,0 +1,14 @@
+# Scrapes every node of the 3-node compose cluster.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: raftkv
+    static_configs:
+      - targets: ["n1:9000", "n2:9000", "n3:9000"]
+    relabel_configs:
+      # Label series by node ID (n1, n2, ...) instead of host:port.
+      - source_labels: [__address__]
+        regex: "([^:]+):.*"
+        target_label: node

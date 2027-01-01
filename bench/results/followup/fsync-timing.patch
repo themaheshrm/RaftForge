@@ -1,0 +1,60 @@
+diff --git a/storage/fsync_timing.go b/storage/fsync_timing.go
+new file mode 100644
+index 0000000..28b0225
+--- /dev/null
++++ b/storage/fsync_timing.go
+@@ -0,0 +1,41 @@
++package storage
++
++import (
++	"fmt"
++	"os"
++	"sync"
++	"time"
++)
++
++// Benchmark instrumentation only (bench/results/followup): every second,
++// the number, total and maximum duration of WAL fsyncs, on stderr.
++var ft struct {
++	sync.Mutex
++	once       sync.Once
++	n          int
++	total, max time.Duration
++}
++
++func timedSync(f interface{ Sync() error }) error {
++	ft.once.Do(func() {
++		go func() {
++			for now := range time.Tick(time.Second) {
++				ft.Lock()
++				n, total, longest := ft.n, ft.total, ft.max
++				ft.n, ft.total, ft.max = 0, 0, 0
++				ft.Unlock()
++				_, _ = fmt.Fprintf(os.Stderr, "fsync ts=%d n=%d total_us=%d max_us=%d\n",
++					now.UnixMilli(), n, total.Microseconds(), longest.Microseconds())
++			}
++		}()
++	})
++	start := time.Now()
++	err := f.Sync()
++	d := time.Since(start)
++	ft.Lock()
++	ft.n++
++	ft.total += d
++	ft.max = max(ft.max, d)
++	ft.Unlock()
++	return err
++}
+diff --git a/storage/wal.go b/storage/wal.go
+index 6fc0126..31be276 100644
+--- a/storage/wal.go
++++ b/storage/wal.go
+@@ -381,7 +381,7 @@ func (s *Store) sync() error {
+ 			return nil
+ 		}
+ 	}
+-	return s.f.Sync()
++	return timedSync(s.f)
+ }
+ 
+ // atomicWrite replaces dir/name with data: write name.tmp, fsync it,

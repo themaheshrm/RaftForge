@@ -92,7 +92,11 @@ func TestLostVoteElectsTwoLeadersInOneTerm(t *testing.T) {
 			}
 			t.Logf("Election Safety violated: a and c are both leaders of term %d", a.currentTerm)
 
-			// 4–5. Each commits its own command at index 2 via b.
+			// 4–5. Each commits its own command at index 2 via b. The
+			// AppendEntries dropped above are presumed lost after
+			// RPCTimeout (flow control), so let that pass first.
+			a.now = a.now.Add(a.cfg.RPCTimeout)
+			c.now = c.now.Add(c.cfg.RPCTimeout)
 			ia, _, _ := a.propose([]byte("from-a"))
 			deliver(a, "b", false)
 			ic, _, _ := c.propose([]byte("from-c"))

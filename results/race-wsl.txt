@@ -1,0 +1,67 @@
+# Saved output of: go test -race -count=1 ./... (three runs, WSL2)
+== run 1: c021c4b, 2026-12-30T18:55:06Z, go test -race -count=1 ./...
+?   	github.com/themaheshrm/RaftForge/bench	[no test files]
+ok  	github.com/themaheshrm/RaftForge/chaos	18.529s
+?   	github.com/themaheshrm/RaftForge/client	[no test files]
+?   	github.com/themaheshrm/RaftForge/cmd/bench	[no test files]
+ok  	github.com/themaheshrm/RaftForge/cmd/chaos	1.033s
+ok  	github.com/themaheshrm/RaftForge/cmd/raftctl	6.223s
+ok  	github.com/themaheshrm/RaftForge/cmd/raftkv	1.047s
+ok  	github.com/themaheshrm/RaftForge/daemon	5.673s
+ok  	github.com/themaheshrm/RaftForge/kv	1.021s
+ok  	github.com/themaheshrm/RaftForge/metrics	1.086s
+?   	github.com/themaheshrm/RaftForge/proto/adminpb	[no test files]
+?   	github.com/themaheshrm/RaftForge/proto/kvpb	[no test files]
+?   	github.com/themaheshrm/RaftForge/proto/raftpb	[no test files]
+ok  	github.com/themaheshrm/RaftForge/raft	19.052s
+ok  	github.com/themaheshrm/RaftForge/server	11.228s
+ok  	github.com/themaheshrm/RaftForge/skewclock	1.129s
+ok  	github.com/themaheshrm/RaftForge/storage	2.801s
+?   	github.com/themaheshrm/RaftForge/transport	[no test files]
+ok  	github.com/themaheshrm/RaftForge/transport/grpc	1.311s
+ok  	github.com/themaheshrm/RaftForge/transport/inmem	1.200s
+exit 0
+== run 2: c021c4b, 2026-12-30T18:55:26Z, go test -race -count=1 ./...
+?   	github.com/themaheshrm/RaftForge/bench	[no test files]
+ok  	github.com/themaheshrm/RaftForge/chaos	18.546s
+?   	github.com/themaheshrm/RaftForge/client	[no test files]
+?   	github.com/themaheshrm/RaftForge/cmd/bench	[no test files]
+ok  	github.com/themaheshrm/RaftForge/cmd/chaos	1.043s
+ok  	github.com/themaheshrm/RaftForge/cmd/raftctl	6.251s
+ok  	github.com/themaheshrm/RaftForge/cmd/raftkv	1.076s
+ok  	github.com/themaheshrm/RaftForge/daemon	4.935s
+ok  	github.com/themaheshrm/RaftForge/kv	1.042s
+ok  	github.com/themaheshrm/RaftForge/metrics	1.119s
+?   	github.com/themaheshrm/RaftForge/proto/adminpb	[no test files]
+?   	github.com/themaheshrm/RaftForge/proto/kvpb	[no test files]
+?   	github.com/themaheshrm/RaftForge/proto/raftpb	[no test files]
+ok  	github.com/themaheshrm/RaftForge/raft	19.256s
+ok  	github.com/themaheshrm/RaftForge/server	11.072s
+ok  	github.com/themaheshrm/RaftForge/skewclock	1.130s
+ok  	github.com/themaheshrm/RaftForge/storage	2.742s
+?   	github.com/themaheshrm/RaftForge/transport	[no test files]
+ok  	github.com/themaheshrm/RaftForge/transport/grpc	1.322s
+ok  	github.com/themaheshrm/RaftForge/transport/inmem	1.194s
+exit 0
+== run 3: c021c4b, 2026-12-30T18:55:47Z, go test -race -count=1 ./...
+?   	github.com/themaheshrm/RaftForge/bench	[no test files]
+ok  	github.com/themaheshrm/RaftForge/chaos	18.541s
+?   	github.com/themaheshrm/RaftForge/client	[no test files]
+?   	github.com/themaheshrm/RaftForge/cmd/bench	[no test files]
+ok  	github.com/themaheshrm/RaftForge/cmd/chaos	1.028s
+ok  	github.com/themaheshrm/RaftForge/cmd/raftctl	6.347s
+ok  	github.com/themaheshrm/RaftForge/cmd/raftkv	1.096s
+ok  	github.com/themaheshrm/RaftForge/daemon	4.424s
+ok  	github.com/themaheshrm/RaftForge/kv	1.036s
+ok  	github.com/themaheshrm/RaftForge/metrics	1.121s
+?   	github.com/themaheshrm/RaftForge/proto/adminpb	[no test files]
+?   	github.com/themaheshrm/RaftForge/proto/kvpb	[no test files]
+?   	github.com/themaheshrm/RaftForge/proto/raftpb	[no test files]
+ok  	github.com/themaheshrm/RaftForge/raft	19.147s
+ok  	github.com/themaheshrm/RaftForge/server	11.506s
+ok  	github.com/themaheshrm/RaftForge/skewclock	1.129s
+ok  	github.com/themaheshrm/RaftForge/storage	2.682s
+?   	github.com/themaheshrm/RaftForge/transport	[no test files]
+ok  	github.com/themaheshrm/RaftForge/transport/grpc	1.283s
+ok  	github.com/themaheshrm/RaftForge/transport/inmem	1.194s
+exit 0

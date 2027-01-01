@@ -495,6 +495,11 @@ func TestNodeUsesInjectedClock(t *testing.T) {
 			t.Fatalf("not leader after advancing past the election timeout: %+v", s)
 		}
 		time.Sleep(time.Millisecond)
+		// The Advance above can land between the loop answering Status
+		// and re-arming its timer, which is then armed relative to the
+		// advanced clock: keep time moving. (A single node, once leader,
+		// stays leader of term 1.)
+		clk.Advance(heartbeat)
 	}
 }
 

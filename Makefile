@@ -5,6 +5,11 @@
 #   make race    go test -race -count=$(RACE_COUNT) (the phase gate)
 #   make lint    golangci-lint
 #   make proto   regenerate Go code from proto/**/*.proto
+#   make build   build raftkv and raftctl into ./bin
+#   make docker  build the raftkv:dev image
+#   make up3     start a 3-node cluster in Docker (make up5: 5 nodes; make down)
+#   make chaos   Jepsen-style scenarios, checked with Porcupine (SCENARIOS=1000)
+#   make chaos-bugs   inject each known bug and show the checker catches it
 #   make ci      what GitHub Actions runs
 
 GO            ?= go
@@ -34,12 +39,71 @@ else
   PROTOC_ARCH := x86_64
 endif
 
-.PHONY: all test race lint fmt vet proto proto-check tools ci clean
+.PHONY: all test race lint fmt vet proto proto-check tools ci clean build docker up3 up5 down chaos chaos-membership chaos-bugs chaos-docker bench bench-profile
 
 all: lint test
 
 test:
 	$(GO) test $(PKG)
+
+build:
+	$(GO) build -o $(BIN)/ ./cmd/raftkv ./cmd/raftctl
+
+docker:
+	docker build -t raftkv:dev .
+
+up3: docker
+	docker compose -f deploy/docker-compose.yml up -d --no-build
+
+up5: docker
+	docker compose -f deploy/docker-compose.5.yml up -d --no-build
+
+# ---- chaos (package chaos, cmd/chaos) ----
+SCENARIOS       ?= 100
+CHAOS_FLAGS     ?=
+BUG_SCENARIOS   ?= 200
+COMPOSE_FILE    ?= deploy/docker-compose.yml
+DOCKER_SCENARIOS ?= 5
+
+# Before/after every optimization, 3 and 5 nodes (~35 min, quiet machine;
+# the charts need python with matplotlib). Writes bench/results/.
+bench:
+	$(GO) build -o $(BIN)/ ./cmd/raftkv
+	$(GO) run ./cmd/bench suite -raftkv $(BIN)/raftkv$(shell $(GO) env GOEXE)
+	python3 bench/plot.py bench/results
+
+# Leader CPU profiles under write and read load.
+bench-profile:
+	$(GO) build -o $(BIN)/ ./cmd/raftkv
+	$(GO) run ./cmd/bench profile -raftkv $(BIN)/raftkv$(shell $(GO) env GOEXE)
+
+# In-memory: every fault, seeded scenarios, all CPUs. Exit 1 on a violation.
+chaos:
+	$(GO) run ./cmd/chaos -scenarios $(SCENARIOS) -q $(CHAOS_FLAGS)
+
+# The same while servers are being added and removed.
+chaos-membership:
+	$(GO) run ./cmd/chaos -scenarios $(SCENARIOS) -membership -q $(CHAOS_FLAGS)
+
+# Each injected bug against the fault that exposes it. Exit 1 if one is
+# not caught. (Raft bugs only exist in -tags raftbugs builds.) A lost vote
+# is only exploitable with PreVote off: a pre-vote moves the stale
+# candidate past the term in which the vote was forgotten.
+chaos-bugs:
+	$(GO) run -tags raftbugs ./cmd/chaos -q -scenarios $(BUG_SCENARIOS) -bug follower-reads $(CHAOS_FLAGS)
+	$(GO) run -tags raftbugs ./cmd/chaos -q -scenarios $(BUG_SCENARIOS) -bug forget-vote -faults vote-crash -nodes 3 -prevote off $(CHAOS_FLAGS)
+	$(GO) run -tags raftbugs ./cmd/chaos -q -scenarios $(BUG_SCENARIOS) -bug commit-old-term -faults figure-8 $(CHAOS_FLAGS)
+
+# Against real containers: needs Docker; starts the cluster with a
+# skewable clock and pulls nicolaka/netshoot (iptables, tc) on first use.
+chaos-docker: docker
+	RAFTKV_DEBUG_CLOCK=true docker compose -f $(COMPOSE_FILE) up -d --no-build --force-recreate
+	$(GO) run ./cmd/chaos -backend docker -compose $(COMPOSE_FILE) -scenarios $(DOCKER_SCENARIOS) $(CHAOS_FLAGS)
+
+# Stops either cluster and deletes its data volumes.
+down:
+	-docker compose -f deploy/docker-compose.yml down -v
+	-docker compose -f deploy/docker-compose.5.yml down -v
 
 race:
 	CGO_ENABLED=1 $(GO) test -race -count=$(RACE_COUNT) $(PKG)

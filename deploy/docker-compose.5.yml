@@ -1,0 +1,68 @@
+# A 5-node raftkv cluster: tolerates two failures.
+#
+#   docker compose -f deploy/docker-compose.5.yml up -d --build
+#   export RAFTCTL_ENDPOINTS=localhost:7001,localhost:7002,localhost:7003,localhost:7004,localhost:7005
+#   go run ./cmd/raftctl status
+#
+# Same host ports as the 3-node file (700K gRPC, 900K HTTP), so run one
+# at a time. Add --profile monitoring for Prometheus on localhost:9090.
+name: raftkv5
+
+x-node: &node
+  build:
+    context: ..
+  image: raftkv:dev
+  restart: unless-stopped
+  stop_grace_period: 10s
+
+x-env: &env
+  RAFTKV_PEERS: n1=n1:7000,n2=n2:7000,n3=n3:7000,n4=n4:7000,n5=n5:7000
+  RAFTKV_LOG_FORMAT: json
+  # make chaos-docker sets this, to let the nemesis skew node clocks.
+  RAFTKV_DEBUG_CLOCK: ${RAFTKV_DEBUG_CLOCK:-false}
+
+services:
+  n1:
+    <<: *node
+    hostname: n1
+    environment: { <<: *env, RAFTKV_ID: n1 }
+    ports: ["7001:7000", "9001:9000"]
+    volumes: [n1:/data]
+  n2:
+    <<: *node
+    hostname: n2
+    environment: { <<: *env, RAFTKV_ID: n2 }
+    ports: ["7002:7000", "9002:9000"]
+    volumes: [n2:/data]
+  n3:
+    <<: *node
+    hostname: n3
+    environment: { <<: *env, RAFTKV_ID: n3 }
+    ports: ["7003:7000", "9003:9000"]
+    volumes: [n3:/data]
+  n4:
+    <<: *node
+    hostname: n4
+    environment: { <<: *env, RAFTKV_ID: n4 }
+    ports: ["7004:7000", "9004:9000"]
+    volumes: [n4:/data]
+  n5:
+    <<: *node
+    hostname: n5
+    environment: { <<: *env, RAFTKV_ID: n5 }
+    ports: ["7005:7000", "9005:9000"]
+    volumes: [n5:/data]
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    volumes: ["./prometheus/prometheus-5.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+volumes:
+  n1:
+  n2:
+  n3:
+  n4:
+  n5:

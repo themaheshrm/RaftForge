@@ -105,16 +105,29 @@ func encodeEntries(entries []raft.LogEntry) []byte {
 	for _, en := range entries {
 		size += 4*binary.MaxVarintLen64 + len(en.Data)
 	}
-	e := encoder{b: make([]byte, 0, size)}
-	e.b = append(e.b, byte(recEntries))
-	e.u64(uint64(len(entries)))
+	body := make([]byte, 0, size)
 	for _, en := range entries {
-		e.u64(en.Index)
-		e.u64(en.Term)
-		e.u64(uint64(en.Type))
-		e.bytes(en.Data)
+		body = appendEntry(body, en)
 	}
+	return entriesPayload(uint64(len(entries)), body)
+}
+
+// appendEntry appends one entry of a recEntries record to dst.
+func appendEntry(dst []byte, en raft.LogEntry) []byte {
+	e := encoder{b: dst}
+	e.u64(en.Index)
+	e.u64(en.Term)
+	e.u64(uint64(en.Type))
+	e.bytes(en.Data)
 	return e.b
+}
+
+// entriesPayload is a recEntries record of count encoded entries.
+func entriesPayload(count uint64, body []byte) []byte {
+	e := encoder{b: make([]byte, 0, 1+binary.MaxVarintLen64+len(body))}
+	e.b = append(e.b, byte(recEntries))
+	e.u64(count)
+	return append(e.b, body...)
 }
 
 func encodeIndexTerm(t recType, index, term uint64) []byte {
@@ -136,6 +149,9 @@ func encodeSnapshot(s raft.Snapshot) []byte {
 	e.u64(s.LastIncludedIndex)
 	e.u64(s.LastIncludedTerm)
 	e.bytes(s.Data)
+	if len(s.Config) > 0 { // optional trailing field; absent in older files
+		e.bytes(s.Config)
+	}
 	return e.b
 }
 

@@ -103,7 +103,7 @@ func (m *MemoryStorage) SaveSnapshot(snap Snapshot) error {
 		return m.failErr
 	}
 	s := snap
-	s.Data = cloneBytes(snap.Data)
+	s.Data, s.Config = cloneBytes(snap.Data), cloneBytes(snap.Config)
 	m.snap = &s
 	// Fig13/InstallSnapshot.6–7: keep entries after the snapshot only if the
 	// entry at LastIncludedIndex matches; otherwise discard the whole log.
@@ -125,7 +125,7 @@ func (m *MemoryStorage) Load() (PersistentState, error) {
 	st := PersistentState{HardState: m.hard, Entries: CloneEntries(m.entries)}
 	if m.snap != nil {
 		s := *m.snap
-		s.Data = cloneBytes(m.snap.Data)
+		s.Data, s.Config = cloneBytes(m.snap.Data), cloneBytes(m.snap.Config)
 		st.Snapshot = &s
 	}
 	return st, nil

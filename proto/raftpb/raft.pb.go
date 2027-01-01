@@ -30,6 +30,7 @@ type EntryType int32
 const (
 	EntryType_ENTRY_TYPE_NORMAL EntryType = 0 // client command
 	EntryType_ENTRY_TYPE_NOOP   EntryType = 1 // leader's start-of-term no-op (§8)
+	EntryType_ENTRY_TYPE_CONFIG EntryType = 2 // cluster configuration (thesis §4.1)
 )
 
 // Enum value maps for EntryType.
@@ -37,10 +38,12 @@ var (
 	EntryType_name = map[int32]string{
 		0: "ENTRY_TYPE_NORMAL",
 		1: "ENTRY_TYPE_NOOP",
+		2: "ENTRY_TYPE_CONFIG",
 	}
 	EntryType_value = map[string]int32{
 		"ENTRY_TYPE_NORMAL": 0,
 		"ENTRY_TYPE_NOOP":   1,
+		"ENTRY_TYPE_CONFIG": 2,
 	}
 )
 
@@ -430,7 +433,8 @@ type InstallSnapshotChunk struct {
 	LastIncludedTerm  uint64                 `protobuf:"varint,4,opt,name=last_included_term,json=lastIncludedTerm,proto3" json:"last_included_term,omitempty"`
 	Offset            uint64                 `protobuf:"varint,5,opt,name=offset,proto3" json:"offset,omitempty"` // byte offset of data within the snapshot
 	Data              []byte                 `protobuf:"bytes,6,opt,name=data,proto3" json:"data,omitempty"`
-	Done              bool                   `protobuf:"varint,7,opt,name=done,proto3" json:"done,omitempty"` // true on the last chunk
+	Done              bool                   `protobuf:"varint,7,opt,name=done,proto3" json:"done,omitempty"`    // true on the last chunk
+	Config            []byte                 `protobuf:"bytes,8,opt,name=config,proto3" json:"config,omitempty"` // encoded configuration as of last_included_index
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -514,9 +518,18 @@ func (x *InstallSnapshotChunk) GetDone() bool {
 	return false
 }
 
+func (x *InstallSnapshotChunk) GetConfig() []byte {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
 type InstallSnapshotResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Term          uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
+	NextOffset    uint64                 `protobuf:"varint,2,opt,name=next_offset,json=nextOffset,proto3" json:"next_offset,omitempty"` // next byte the follower expects (0: start over)
+	Installed     bool                   `protobuf:"varint,3,opt,name=installed,proto3" json:"installed,omitempty"`                     // follower now holds the snapshot's state
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -558,6 +571,20 @@ func (x *InstallSnapshotResponse) GetTerm() uint64 {
 	return 0
 }
 
+func (x *InstallSnapshotResponse) GetNextOffset() uint64 {
+	if x != nil {
+		return x.NextOffset
+	}
+	return 0
+}
+
+func (x *InstallSnapshotResponse) GetInstalled() bool {
+	if x != nil {
+		return x.Installed
+	}
+	return false
+}
+
 var File_proto_raftpb_raft_proto protoreflect.FileDescriptor
 
 const file_proto_raftpb_raft_proto_rawDesc = "" +
@@ -588,7 +615,7 @@ const file_proto_raftpb_raft_proto_rawDesc = "" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x18\n" +
 	"\asuccess\x18\x02 \x01(\bR\asuccess\x12%\n" +
 	"\x0econflict_index\x18\x03 \x01(\x04R\rconflictIndex\x12#\n" +
-	"\rconflict_term\x18\x04 \x01(\x04R\fconflictTerm\"\xe5\x01\n" +
+	"\rconflict_term\x18\x04 \x01(\x04R\fconflictTerm\"\xfd\x01\n" +
 	"\x14InstallSnapshotChunk\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x1b\n" +
 	"\tleader_id\x18\x02 \x01(\tR\bleaderId\x12.\n" +
@@ -596,16 +623,21 @@ const file_proto_raftpb_raft_proto_rawDesc = "" +
 	"\x12last_included_term\x18\x04 \x01(\x04R\x10lastIncludedTerm\x12\x16\n" +
 	"\x06offset\x18\x05 \x01(\x04R\x06offset\x12\x12\n" +
 	"\x04data\x18\x06 \x01(\fR\x04data\x12\x12\n" +
-	"\x04done\x18\a \x01(\bR\x04done\"-\n" +
+	"\x04done\x18\a \x01(\bR\x04done\x12\x16\n" +
+	"\x06config\x18\b \x01(\fR\x06config\"l\n" +
 	"\x17InstallSnapshotResponse\x12\x12\n" +
-	"\x04term\x18\x01 \x01(\x04R\x04term*7\n" +
+	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x1f\n" +
+	"\vnext_offset\x18\x02 \x01(\x04R\n" +
+	"nextOffset\x12\x1c\n" +
+	"\tinstalled\x18\x03 \x01(\bR\tinstalled*N\n" +
 	"\tEntryType\x12\x15\n" +
 	"\x11ENTRY_TYPE_NORMAL\x10\x00\x12\x13\n" +
-	"\x0fENTRY_TYPE_NOOP\x10\x012\xa0\x02\n" +
+	"\x0fENTRY_TYPE_NOOP\x10\x01\x12\x15\n" +
+	"\x11ENTRY_TYPE_CONFIG\x10\x022\x9e\x02\n" +
 	"\x04Raft\x12V\n" +
 	"\vRequestVote\x12\".raftkv.raft.v1.RequestVoteRequest\x1a#.raftkv.raft.v1.RequestVoteResponse\x12\\\n" +
-	"\rAppendEntries\x12$.raftkv.raft.v1.AppendEntriesRequest\x1a%.raftkv.raft.v1.AppendEntriesResponse\x12b\n" +
-	"\x0fInstallSnapshot\x12$.raftkv.raft.v1.InstallSnapshotChunk\x1a'.raftkv.raft.v1.InstallSnapshotResponse(\x01B/Z-github.com/themaheshrm/RaftForge/proto/raftpbb\x06proto3"
+	"\rAppendEntries\x12$.raftkv.raft.v1.AppendEntriesRequest\x1a%.raftkv.raft.v1.AppendEntriesResponse\x12`\n" +
+	"\x0fInstallSnapshot\x12$.raftkv.raft.v1.InstallSnapshotChunk\x1a'.raftkv.raft.v1.InstallSnapshotResponseB/Z-github.com/themaheshrm/RaftForge/proto/raftpbb\x06proto3"
 
 var (
 	file_proto_raftpb_raft_proto_rawDescOnce sync.Once

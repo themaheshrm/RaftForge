@@ -10,8 +10,18 @@ import (
 type Config struct {
 	// ID is this node's identity. It must appear in Peers.
 	ID NodeID
-	// Peers is the full static membership, including ID.
+	// Peers is the membership the cluster was bootstrapped with, including
+	// ID. Every one of them votes. It only matters until the log or a
+	// snapshot holds a configuration (membership.go); after that, theirs
+	// wins and Peers is ignored.
 	Peers []NodeID
+	// Addrs optionally gives the bootstrap members' addresses, which are
+	// recorded in configurations for the transport of servers added later.
+	Addrs map[NodeID]string
+	// Join starts a server that is to be added to a running cluster: it
+	// knows no configuration, so it starts no elections until a leader has
+	// replicated one to it. Peers must be empty.
+	Join bool
 
 	// Each election timeout is drawn uniformly from
 	// [ElectionTimeoutMin, ElectionTimeoutMax) every time the timer is reset
@@ -43,6 +53,41 @@ type Config struct {
 	// one fsync and one AppendEntries per follower instead of one each.
 	// Zero means 256; 1 disables batching.
 	MaxProposalBatch int
+	// MaxReadBatch caps how many queued ReadIndex calls share one
+	// heartbeat round. Zero means 256; 1 gives every read its own round.
+	MaxReadBatch int
+	// MaxInflightAppends is how many AppendEntries carrying entries the
+	// leader may have unacknowledged per follower (pipelining, thesis
+	// §10.2.1; pipeline.go). Zero means 1: wait for each reply.
+	MaxInflightAppends int
+	// GroupSync makes the event loop handle every input already waiting
+	// before it fsyncs, once, and only then release replies and messages.
+	// It needs a Storage that implements BatchStorage; otherwise it has no
+	// effect.
+	GroupSync bool
+
+	// LeaseReads lets a leader answer ReadIndex without a heartbeat round
+	// while it holds a lease (thesis §6.4.1): after a majority acks a round
+	// sent at time T, no other leader can be elected before
+	// T + ElectionTimeoutMin, because followers refuse to vote that soon
+	// after hearing from a leader (a rule this flag also turns on).
+	//
+	// The lease is measured on the leader's clock and the fence on each
+	// follower's, so it is only safe if clock RATES differ by less than
+	// MaxClockDrift. A leader whose clock runs slow (a VM paused, a host
+	// suspended, NTP slewing badly) keeps "holding" a lease that already
+	// expired in real time and serves stale reads. ReadIndex makes no
+	// timing assumption at all. Every node must use the same setting.
+	LeaseReads bool
+
+	// SnapshotChunkSize is the most snapshot bytes per InstallSnapshot RPC.
+	// Zero means 64 KiB.
+	SnapshotChunkSize int
+
+	// MaxClockDrift is the assumed bound on relative clock-rate error
+	// between any two servers, as a fraction (0.1 = 10%). Zero means 0.1.
+	// The lease is ElectionTimeoutMin * (1-MaxClockDrift)/(1+MaxClockDrift).
+	MaxClockDrift float64
 
 	Clock     Clock
 	Rand      Rand
@@ -74,7 +119,10 @@ func (c *Config) Validate() error {
 		}
 		seen[p] = true
 	}
-	if c.ID != None && !seen[c.ID] {
+	if c.Join && len(c.Peers) > 0 {
+		add("Peers must be empty when Join is set")
+	}
+	if c.ID != None && !c.Join && !seen[c.ID] {
 		add("ID %q is not in Peers", c.ID)
 	}
 
@@ -101,8 +149,21 @@ func (c *Config) Validate() error {
 	if c.ApplyBuffer < 0 {
 		add("ApplyBuffer must be >= 0, got %d", c.ApplyBuffer)
 	}
+	if c.MaxClockDrift < 0 || c.MaxClockDrift >= 1 {
+		add("MaxClockDrift must be in [0, 1), got %v", c.MaxClockDrift)
+	}
+	if c.SnapshotChunkSize < 0 {
+		add("SnapshotChunkSize must be >= 0, got %d", c.SnapshotChunkSize)
+	}
 	if c.MaxProposalBatch < 0 {
 		add("MaxProposalBatch must be >= 0, got %d", c.MaxProposalBatch)
+	}
+
+	if c.MaxReadBatch < 0 {
+		add("MaxReadBatch must be >= 0, got %d", c.MaxReadBatch)
+	}
+	if c.MaxInflightAppends < 0 {
+		add("MaxInflightAppends must be >= 0, got %d", c.MaxInflightAppends)
 	}
 
 	if c.Clock == nil {
@@ -134,7 +195,29 @@ func (c Config) withDefaults() Config {
 	if c.MaxProposalBatch == 0 {
 		c.MaxProposalBatch = 256
 	}
+	if c.MaxReadBatch == 0 {
+		c.MaxReadBatch = 256
+	}
+	if c.MaxInflightAppends == 0 {
+		c.MaxInflightAppends = 1
+	}
+	if c.SnapshotChunkSize == 0 {
+		c.SnapshotChunkSize = 64 << 10
+	}
+	if c.MaxClockDrift == 0 {
+		c.MaxClockDrift = 0.1
+	}
 	return c
+}
+
+// leaseDuration is how long after SENDING a majority-acked round the
+// leader may serve reads without another round. A follower that received
+// that round cannot vote until ElectionTimeoutMin later on its own clock.
+// If its clock runs up to (1+ρ) fast and the leader's up to (1-ρ) slow,
+// the leader must stop at ElectionTimeoutMin·(1-ρ)/(1+ρ) by its own clock.
+func (c *Config) leaseDuration() time.Duration {
+	r := c.MaxClockDrift
+	return time.Duration(float64(c.ElectionTimeoutMin) * (1 - r) / (1 + r))
 }
 
 // randomElectionTimeout draws a timeout in [min, max) (§5.2).

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 )
 
 // ---- helpers ----
@@ -49,6 +50,7 @@ func makeLeader(c testCore, term uint64) {
 	c.role = Leader
 	c.leader = c.id
 	c.nextIndex, c.matchIndex = map[NodeID]uint64{}, map[NodeID]uint64{}
+	c.catchUp, c.lastAck = map[NodeID]*catchUp{}, map[NodeID]time.Time{}
 	for _, p := range c.peers {
 		c.nextIndex[p] = c.lastIndex() + 1
 	}

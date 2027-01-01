@@ -1,0 +1,50 @@
+{
+  "name": "p55-run-1",
+  "nodes": 5,
+  "flags": [
+    "--election-min",
+    "1s",
+    "--election-max",
+    "2s",
+    "--heartbeat",
+    "50ms",
+    "--rpc-timeout",
+    "1s",
+    "--snapshot-bytes",
+    "-1",
+    "--max-append-entries",
+    "64",
+    "--max-inflight-appends",
+    "1",
+    "--max-proposal-batch",
+    "256",
+    "--group-sync=true",
+    "--max-read-batch",
+    "256"
+  ],
+  "load": [
+    "-read-ratio",
+    "0.5",
+    "-duration",
+    "30s",
+    "-rate",
+    "3371"
+  ],
+  "stalled_at": null,
+  "started": 1798826389.004513,
+  "load_started": 1798826390.1407816,
+  "load_finished": 1798826422.7386384,
+  "result": {
+    "ops": 101196,
+    "errors": 0,
+    "ops_per_sec": 3372.7583236940536,
+    "p50_ms": 16.783,
+    "p95_ms": 5210.111,
+    "p99_ms": 5607.423,
+    "p999_ms": 5730.303,
+    "max_ms": 5750.783
+  },
+  "error": null,
+  "leader_before": "n3, term 1",
+  "leader_after": "n3, term 1"
+}

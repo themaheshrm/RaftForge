@@ -1,0 +1,12 @@
+.git
+.github
+.idea
+.vscode
+bin
+data
+deploy
+**/*.test
+*.out
+coverage.*
+race.log
+chaos-out
