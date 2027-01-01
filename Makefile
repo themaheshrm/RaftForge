@@ -14,6 +14,8 @@
 
 GO            ?= go
 RACE_COUNT    ?= 50
+# Per package. 50 runs of raft/ and chaos/ take longer than go test's 10m.
+RACE_TIMEOUT  ?= 30m
 PKG           ?= ./...
 BIN           := $(CURDIR)/bin
 
@@ -106,7 +108,7 @@ down:
 	-docker compose -f deploy/docker-compose.5.yml down -v
 
 race:
-	CGO_ENABLED=1 $(GO) test -race -count=$(RACE_COUNT) $(PKG)
+	CGO_ENABLED=1 $(GO) test -race -count=$(RACE_COUNT) -timeout $(RACE_TIMEOUT) $(PKG)
 
 vet:
 	$(GO) vet $(PKG)

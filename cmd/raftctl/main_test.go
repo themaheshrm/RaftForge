@@ -116,8 +116,19 @@ func TestStatusFailsForUnreachableEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Keep the port, and drop every connection. Closing the listener instead
+	// would free the port for a parallel test's cluster to take.
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
 	addr := l.Addr().String()
-	_ = l.Close()
 	code, out, e := ctl(t, []string{addr}, "", "status")
 	if code != 1 || !strings.Contains(out, "unreachable") || !strings.Contains(e, "1 of 1 endpoints unreachable") {
 		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out, e)
