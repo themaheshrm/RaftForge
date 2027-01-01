@@ -48,6 +48,11 @@ GC CPU cost and CPU scheduling (performance and efficiency cores) are all still
 possible. The n=3 runs with p99 near 120 ms (p50 normal) were short stalls,
 also unexplained.
 
+GC is unlikely to be a large CPU cost. In the same session's 20 s leader
+profiles, GC mark, assist and sweep were about 3% of CPU samples under writes
+(11.4k ops/s) and under 7% under reads. The profiles are not of the slow runs,
+cover only the leader and do not measure pauses.
+
 ## Proposed, not run: latency against load, n=5 50/50
 
 - Default configuration at 3,000, 5,000 and 7,000 ops/s (30/50/70% of 9.9k).
