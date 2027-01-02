@@ -11,6 +11,7 @@
 #   make chaos   Jepsen-style scenarios, checked with Porcupine (SCENARIOS=1000)
 #   make chaos-bugs   inject each known bug and show the checker catches it
 #   make ci      what GitHub Actions runs
+#   make site    build the website's docs pages and check their links
 
 GO            ?= go
 RACE_COUNT    ?= 50
@@ -41,7 +42,7 @@ else
   PROTOC_ARCH := x86_64
 endif
 
-.PHONY: all test race lint fmt vet proto proto-check tools ci clean build docker up3 up5 down chaos chaos-membership chaos-bugs chaos-docker bench bench-profile
+.PHONY: all test race lint fmt vet proto proto-check tools ci clean build docker up3 up5 down chaos chaos-membership chaos-bugs chaos-docker bench bench-profile site
 
 all: lint test
 
@@ -59,6 +60,11 @@ up3: docker
 
 up5: docker
 	docker compose -f deploy/docker-compose.5.yml up -d --no-build
+
+# The docs pages of the website, from the Markdown, into site/ (needs Node).
+# From WSL with only Windows tools installed: make site GO=go.exe
+site:
+	cd sitegen && $(GO) run . -root ..
 
 # ---- chaos (package chaos, cmd/chaos) ----
 SCENARIOS       ?= 100

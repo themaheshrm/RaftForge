@@ -1,0 +1,8 @@
+{
+  "name": "sitegen-diagrams",
+  "private": true,
+  "description": "Renders the docs' Mermaid blocks to SVG at build time.",
+  "dependencies": {
+    "@mermaid-js/mermaid-cli": "11.17.1"
+  }
+}
