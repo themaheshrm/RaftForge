@@ -6,3 +6,8 @@ coverage.*
 .idea/
 .vscode/
 chaos-out/
+
+# built by `make site`
+/site/docs/
+/site/404.html
+/sitegen/node_modules/

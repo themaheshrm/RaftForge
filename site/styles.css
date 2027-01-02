@@ -75,7 +75,7 @@ main > section { padding: 70px 0; scroll-margin-top: 1rem; }
 .card:hover, .tile:hover, .stat:hover { border-color: var(--line-hi); translate: 0 -2px; }
 
 /* hero */
-.hero { display: grid; gap: 3rem; grid-template-columns: minmax(0, 1fr); align-items: center; padding-top: 3.5rem; padding-bottom: 2.5rem; }
+.hero { display: grid; gap: 3rem; grid-template-columns: minmax(0, 1fr); align-items: center; padding-top: 2rem; padding-bottom: 2.5rem; }
 h1 { font-size: clamp(2.75rem, 11vw, 4.5rem); line-height: 1.11; letter-spacing: -.03em; font-weight: 700; text-wrap: balance; }
 .lede { font-size: 1.2rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin: 2rem 0 0; }
@@ -327,3 +327,14 @@ footer p { margin: 0; }
   .msg { display: none; } /* no frozen messages in the static picture */
   .card:hover, .tile:hover, .stat:hover, .btn:hover .arrow { translate: none; }
 }
+
+/* top bar, shared by every page */
+.topbar { border-bottom: 1px solid var(--line); }
+.topbar .bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; max-width: 86rem; margin: 0 auto; padding: 0 1.5rem; min-height: 3.5rem; }
+.topbar .brand { font: 700 .95rem var(--mono); text-decoration: none; }
+.topbar nav { display: flex; align-items: center; gap: .25rem; }
+.topbar nav a, .topbar nav button { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.5rem; padding: 0 .75rem; font: 500 .9rem Inter, system-ui, sans-serif; color: var(--muted); text-decoration: none; background: none; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
+.topbar nav a:hover, .topbar nav button:hover, .topbar nav [aria-current] { color: var(--text); }
+.topbar nav button { border-color: var(--line-hi); }
+.lost { min-height: 70vh; padding-top: 6rem; }
+@media (max-width: 40rem) { .topbar .bar { padding: 0 1rem; } }
