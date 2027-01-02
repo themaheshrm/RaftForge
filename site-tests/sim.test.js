@@ -71,13 +71,13 @@ test('a node with a stale log cannot win an election', () => {
 test('old-term entries are not committed by counting replicas', () => {
   const c = new Cluster(1);
   const n = c.nodes[0];
-  Object.assign(n, { role: 'leader', term: 4, commit: 0, log: [{ term: 2, label: 'old' }] });
+  Object.assign(n, { role: 'leader', term: 4, commit: 0, log: [{ index: 1, term: 2, label: 'old' }] });
   n.match = [0, 1, 1, 1, 0]; // the old entry is on four of five nodes
   n.next = [2, 2, 2, 2, 1];
   c.advanceCommit(n);
   assert.strictEqual(n.commit, 0);
   // An entry of the leader's own term on a majority commits both.
-  n.log.push({ term: 4, label: '∅' });
+  n.log.push({ index: 2, term: 4, label: '∅' });
   n.match = [0, 2, 2, 0, 0];
   c.advanceCommit(n);
   assert.strictEqual(n.commit, 2);
@@ -104,6 +104,8 @@ test('safety holds under random crashes, partitions and writes', () => {
           if (!leaders.has(n.term)) leaders.set(n.term, n.id);
           assert.strictEqual(leaders.get(n.term), n.id, `seed ${seed}: two leaders in term ${n.term}`);
         }
+        n.log.forEach((e, i) => assert.strictEqual(e.index, i + 1, `seed ${seed}: entry without its index`));
+        assert.ok(c.term() >= n.term, `seed ${seed}: the header term is behind a node`);
         for (let i = 0; i < n.commit; i++) {
           const e = n.log[i].term + ':' + n.log[i].label;
           if (committed[i] === undefined) committed[i] = e;
@@ -112,4 +114,20 @@ test('safety holds under random crashes, partitions and writes', () => {
       }
     }
   }
+});
+
+test('a replaced entry is marked as overwritten, for a while', () => {
+  const c = settled(1);
+  const old = c.leader();
+  c.partition();
+  c.run(20000);
+  c.write(); // both leaders take it: the old one can never commit its copy
+  c.run(3000);
+  const index = old.log.length;
+  c.heal();
+  for (let t = 0; t < 5000 && !old.overwritten; t += 20) c.step(20);
+  assert.ok(old.overwritten, 'nothing was marked');
+  assert.ok(old.overwritten.from <= index && old.overwritten.to === index);
+  c.run(4000);
+  assert.strictEqual(old.overwritten, null);
 });

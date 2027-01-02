@@ -10,6 +10,8 @@
   const HEARTBEAT = 600;
   const LATENCY = 140;
   const RESTART_AFTER = 9000;
+  const OVERWRITTEN_FOR = 3000; // how long a replaced entry stays marked
+  const NOOP = '∅'; // label of the empty entry a new leader appends
 
   class Cluster {
     constructor(seed = 1) {
@@ -24,7 +26,7 @@
       this.group = new Array(N).fill(0);
       this.writes = 0;
       this.nodes = Array.from({ length: N }, (_, id) => {
-        const n = { id, alive: true, role: 'follower', term: 0, votedFor: null, log: [], commit: 0 };
+        const n = { id, alive: true, role: 'follower', term: 0, votedFor: null, log: [], commit: 0, overwritten: null };
         this.resetTimer(n);
         n.sinceLeader = Infinity;
         return n;
@@ -37,6 +39,7 @@
 
     step(dt) {
       for (const n of this.nodes) {
+        if (n.overwritten && (n.overwritten.left -= dt) <= 0) n.overwritten = null;
         if (!n.alive) {
           n.restartIn -= dt;
           if (n.restartIn <= 0) this.restart(n.id);
@@ -64,6 +67,11 @@
       for (let t = 0; t < ms; t += dt) this.step(dt);
     }
 
+    /** The newest term any node has seen. The page's header shows this. */
+    term() {
+      return Math.max(...this.nodes.map((n) => n.term));
+    }
+
     // ---- actions ------------------------------------------------------------
 
     /** The alive leader with the newest term, or null. */
@@ -86,7 +94,7 @@
       this.writes++;
       const label = 'w' + this.writes;
       for (const n of leaders) {
-        n.log.push({ term: n.term, label });
+        this.push(n, label);
         this.broadcast(n);
         this.say(`Write ${label} reached leader n${n.id + 1}. It is pending until a majority stores it.`);
       }
@@ -195,9 +203,14 @@
       n.role = 'leader';
       n.next = this.nodes.map(() => n.log.length + 1);
       n.match = this.nodes.map(() => 0);
-      n.log.push({ term: n.term, label: '∅' }); // the term-start no-op
+      this.push(n, NOOP); // the term-start no-op
       this.say(`n${n.id + 1} won a majority and leads term ${n.term}.`);
       this.broadcast(n);
+    }
+
+    /** Appends to n's own log. Log indexes start at 1. */
+    push(n, label) {
+      n.log.push({ index: n.log.length + 1, term: n.term, label });
     }
 
     broadcast(n) {
@@ -284,7 +297,10 @@
       }
       m.entries.forEach((e, i) => {
         const at = m.prev + i;
-        if (n.log[at] && n.log[at].term !== e.term) n.log.length = at;
+        if (n.log[at] && n.log[at].term !== e.term) {
+          n.overwritten = { from: at + 1, to: n.log.length, left: OVERWRITTEN_FOR };
+          n.log.length = at;
+        }
         if (!n.log[at]) n.log.push({ ...e });
       });
       const match = m.prev + m.entries.length;
@@ -299,7 +315,7 @@
         if (n.log[i - 1].term !== n.term) return;
         const stored = 1 + this.peers(n).filter((p) => n.match[p.id] >= i).length;
         if (stored < MAJORITY) continue;
-        const done = n.log.slice(n.commit, i).map((e) => e.label).filter((l) => l !== '∅');
+        const done = n.log.slice(n.commit, i).map((e) => e.label).filter((l) => l !== NOOP);
         n.commit = i;
         if (done.length) this.say(`Committed: ${done.join(', ')}. A majority has stored it.`);
         return;
@@ -321,5 +337,5 @@
     };
   }
 
-  global.RaftSim = { Cluster, N, MAJORITY };
+  global.RaftSim = { Cluster, N, MAJORITY, NOOP };
 })(globalThis);

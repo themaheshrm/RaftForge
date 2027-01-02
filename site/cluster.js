@@ -1,22 +1,27 @@
 // Draws the simulation in sim.js and connects the buttons to it.
 (function () {
   'use strict';
-  const { Cluster, N } = globalThis.RaftSim;
+  const { Cluster, N, NOOP } = globalThis.RaftSim;
   const $ = (id) => document.getElementById(id);
   const svg = $('cluster');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const narrow = matchMedia('(max-width: 40rem)');
   const sim = new Cluster(7);
 
-  const R = 32;
-  const MID = { x: 220, y: 218 };
-  const pos = Array.from({ length: N }, (_, i) => {
-    const a = ((-90 + i * 72) * Math.PI) / 180;
-    return { x: MID.x + 160 * Math.cos(a), y: MID.y + 160 * Math.sin(a) };
-  });
+  // All sizes are viewBox units: the SVG scales them as one piece. On a wide
+  // screen one unit is one pixel. The nodes sit on an ellipse, chosen so that
+  // every label and log chip stays inside the viewBox.
+  const LAYOUT = {
+    wide: { w: 500, h: 300, cx: 250, cy: 145, rx: 175, ry: 112 },
+    narrow: { w: 360, h: 246, cx: 180, cy: 115, rx: 140, ry: 83 },
+  };
+  const R = 26;
+  const TIMER = R + 4;
+  const CIRC = 2 * Math.PI * TIMER;
+  const CHIPS = 5;
+  const CHIP = 14;
+  const GAP = 3;
   const NAME = { leader: 'Leader', follower: 'Follower', candidate: 'Candidate', precandidate: 'Pre-vote', down: 'Down' };
-  const MARK = { leader: '★ ', follower: '', candidate: '◆ ', precandidate: '◇ ', down: '✕ ' };
-  const CIRC = 2 * Math.PI * (R + 6);
-  const CELLS = 6;
 
   function el(tag, attrs = {}, parent, text) {
     const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -30,54 +35,100 @@
   const attr = (node, name, value) => { if (node.getAttribute(name) !== String(value)) node.setAttribute(name, value); };
 
   const glow = el('radialGradient', { id: 'glow' }, el('defs', {}, svg));
-  el('stop', { offset: '45%', 'stop-color': '#FBBF24', 'stop-opacity': '.55' }, glow);
+  el('stop', { offset: '50%', 'stop-color': '#FBBF24', 'stop-opacity': '.5' }, glow);
   el('stop', { offset: '100%', 'stop-color': '#FBBF24', 'stop-opacity': '0' }, glow);
-
-  /** The curve between nodes a and b (a < b), as a quadratic Bezier. */
-  function curve(a, b) {
-    const p = pos[a];
-    const q = pos[b];
-    const m = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
-    const near = (b - a) === 1 || (b - a) === N - 1;
-    const dx = near ? MID.x - m.x : p.y - q.y;
-    const dy = near ? MID.y - m.y : q.x - p.x;
-    const len = Math.hypot(dx, dy) || 1;
-    return { p, q, c: { x: m.x + (dx / len) * 24, y: m.y + (dy / len) * 24 } };
-  }
-  function at({ p, q, c }, t) {
-    const u = 1 - t;
-    return { x: u * u * p.x + 2 * u * t * c.x + t * t * q.x, y: u * u * p.y + 2 * u * t * c.y + t * t * q.y };
-  }
 
   const links = [];
   const curves = {};
   const linkLayer = el('g', {}, svg);
   for (let a = 0; a < N; a++) {
     for (let b = a + 1; b < N; b++) {
-      const k = curve(a, b);
-      curves[`${a}-${b}`] = k;
-      links.push({ a, b, path: el('path', { d: `M${k.p.x} ${k.p.y}Q${k.c.x} ${k.c.y} ${k.q.x} ${k.q.y}`, class: 'link' }, linkLayer) });
+      links.push({ a, b, key: `${a}-${b}`, path: el('path', { class: 'link' }, linkLayer) });
     }
   }
   const msgLayer = el('g', {}, svg);
-  const views = pos.map((p, i) => {
-    const g = el('g', { transform: `translate(${p.x} ${p.y})` }, svg);
-    el('circle', { r: 56, class: 'halo', fill: 'url(#glow)' }, g);
+  const views = Array.from({ length: N }, (_, i) => {
+    const g = el('g', {}, svg);
+    el('circle', { r: 44, class: 'halo', fill: 'url(#glow)' }, g);
     el('circle', { r: R, class: 'under' }, g);
     el('circle', { r: R, class: 'body' }, g);
-    const ring = el('circle', { r: R + 6, class: 'timer', transform: 'rotate(-90)', 'stroke-dasharray': CIRC }, g);
-    el('path', { d: 'M-15 -15 15 15M15 -15 -15 15', class: 'cross' }, g);
-    el('text', { y: 6, class: 'name' }, g, `N${i + 1}`);
-    const role = el('text', { y: R + 19, class: 'role' }, g);
-    const log = el('g', { transform: `translate(${-(CELLS * 20 - 2) / 2} ${R + 26})` }, g);
-    const cells = Array.from({ length: CELLS }, (_, k) => {
-      const cg = el('g', { transform: `translate(${k * 20} 0)` }, log);
-      el('rect', { width: 18, height: 14, rx: 7 }, cg);
-      return { g: cg, text: el('text', { x: 9, y: 10.5 }, cg) };
+    const ring = el('circle', { r: TIMER, class: 'timer', transform: 'rotate(-90)', 'stroke-dasharray': CIRC }, g);
+    el('path', { d: 'M-13 -13 13 13M13 -13 -13 13', class: 'cross' }, g);
+    el('text', { y: 4.5, class: 'name' }, g, `N${i + 1}`);
+    el('rect', { x: 15, y: -31, width: 24, height: 14, rx: 7, class: 'badge-bg' }, g);
+    const term = el('text', { x: 27, y: -20.8, class: 'badge-term' }, g);
+    const role = el('text', { y: TIMER + 13, class: 'role' }, g);
+    const log = el('g', { class: 'chips' }, g);
+    const chips = Array.from({ length: CHIPS }, () => {
+      const chip = el('rect', { y: TIMER + 19, width: CHIP, height: CHIP, rx: 4, role: 'img' }, log);
+      return { rect: chip, title: el('title', {}, chip) };
     });
-    return { g, ring, role, cells };
+    const more = el('text', { y: TIMER + 30, class: 'more' }, log);
+    return { g, ring, term, role, chips, more };
   });
   const comets = [];
+
+  /** The curve between nodes a and b (a < b), as a quadratic Bezier. */
+  function curve(pos, mid, a, b) {
+    const p = pos[a];
+    const q = pos[b];
+    const m = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
+    const near = (b - a) === 1 || (b - a) === N - 1;
+    const dx = near ? mid.x - m.x : p.y - q.y;
+    const dy = near ? mid.y - m.y : q.x - p.x;
+    const len = Math.hypot(dx, dy) || 1;
+    return { p, q, c: { x: m.x + (dx / len) * 20, y: m.y + (dy / len) * 20 } };
+  }
+  function at({ p, q, c }, t) {
+    const u = 1 - t;
+    return { x: u * u * p.x + 2 * u * t * c.x + t * t * q.x, y: u * u * p.y + 2 * u * t * c.y + t * t * q.y };
+  }
+
+  function layout() {
+    const l = narrow.matches ? LAYOUT.narrow : LAYOUT.wide;
+    svg.setAttribute('viewBox', `0 0 ${l.w} ${l.h}`);
+    const pos = views.map((v, i) => {
+      const a = ((-90 + i * 72) * Math.PI) / 180;
+      const p = { x: l.cx + l.rx * Math.cos(a), y: l.cy + l.ry * Math.sin(a) };
+      v.g.setAttribute('transform', `translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})`);
+      return p;
+    });
+    for (const link of links) {
+      const k = curve(pos, { x: l.cx, y: l.cy }, link.a, link.b);
+      curves[link.key] = k;
+      link.path.setAttribute('d', `M${k.p.x} ${k.p.y}Q${k.c.x} ${k.c.y} ${k.q.x} ${k.q.y}`);
+    }
+  }
+  layout();
+
+  function renderLog(v, n) {
+    const over = n.overwritten;
+    const last = Math.max(n.log.length, over ? over.to : 0);
+    const from = Math.max(0, last - CHIPS);
+    const shown = last - from;
+    const width = shown * (CHIP + GAP) - GAP + (from ? 20 : 0);
+    const left = -width / 2;
+    v.chips.forEach((chip, k) => {
+      const index = from + k + 1;
+      const e = n.log[index - 1];
+      const lost = over && index >= over.from && index <= over.to;
+      let cls = 'entry none';
+      let label = '';
+      if (k < shown) {
+        const done = e && index <= n.commit;
+        const noop = e && e.label === NOOP;
+        cls = lost ? 'entry overwritten' : `entry ${done ? 'committed' : 'pending'}${noop ? ' noop' : ''}`;
+        const what = !e ? 'removed' : noop ? 'no-op' : `write ${e.label}`;
+        label = `N${n.id + 1} index ${index}: ${what}, ${lost ? 'overwritten' : done ? 'committed' : 'pending'}`;
+      }
+      attr(chip.rect, 'class', cls);
+      attr(chip.rect, 'x', left + k * (CHIP + GAP));
+      attr(chip.rect, 'aria-label', label);
+      text(chip.title, label);
+    });
+    attr(v.more, 'x', left + width);
+    text(v.more, from ? `+${from}` : '');
+  }
 
   // The log shows a short form of each message; screen readers get the whole.
   const SHORT = [
@@ -106,7 +157,7 @@
     const short = SHORT.find(([re]) => re.test(line));
     item.append(time, ` ${short ? line.replace(...short) : line}`);
     $('log').prepend(item);
-    while ($('log').children.length > 5) $('log').lastChild.remove();
+    while ($('log').children.length > 3) $('log').lastChild.remove();
     $('caption').textContent = line;
   };
   const step = sim.step.bind(sim);
@@ -116,36 +167,34 @@
   };
 
   function render() {
+    const flying = sim.msgs.filter((m) => sim.linked(m.from, m.to));
+    const key = (m) => (m.from < m.to ? `${m.from}-${m.to}` : `${m.to}-${m.from}`);
+    const kindOf = (m) => (/ote/.test(m.type) ? 'vote' : m.type === 'appendReply' ? 'reply' : 'append');
+    const busy = new Map(flying.map((m) => [key(m), kindOf(m)]));
     for (const l of links) {
-      l.path.classList.toggle('cut', sim.group[l.a] !== sim.group[l.b]);
+      const cut = sim.group[l.a] !== sim.group[l.b];
+      attr(l.path, 'class', cut ? 'link cut' : busy.has(l.key) ? `link live ${busy.get(l.key)}` : 'link');
     }
     sim.nodes.forEach((n, i) => {
       const v = views[i];
       const state = n.alive ? n.role : 'down';
       attr(v.g, 'class', `node ${state}`);
-      text(v.role, `${MARK[state]}${NAME[state]} · T${n.term}`);
+      text(v.role, NAME[state]);
+      text(v.term, `T${n.term}`);
       const left = n.alive && n.role !== 'leader' ? Math.max(0, n.timer / n.timeout) : 0;
       attr(v.ring, 'stroke-dashoffset', (CIRC * (1 - left)).toFixed(1));
       attr(v.ring, 'visibility', left ? 'visible' : 'hidden');
-      const from = Math.max(0, n.log.length - v.cells.length);
-      v.cells.forEach((c, k) => {
-        const e = n.log[from + k];
-        const done = e && from + k < n.commit;
-        attr(c.g, 'class', e ? (done ? 'entry committed' : 'entry pending') : 'entry empty');
-        // Writes show their number, the term-start no-op a dot or a tick.
-        text(c.text, !e ? '' : e.label === '∅' ? (done ? '✓' : '·') : e.label.slice(1));
-      });
+      renderLog(v, n);
     });
-    text($('term'), String(Math.max(...sim.nodes.map((n) => n.term))));
-    const flying = sim.msgs.filter((m) => sim.linked(m.from, m.to));
+    text($('term'), String(sim.term()));
     flying.forEach((m, i) => {
       let c = comets[i];
       if (!c) {
         const g = el('g', {}, msgLayer);
-        c = comets[i] = { g, tail: el('path', { class: 'tail' }, g), halo: el('circle', { r: 8, class: 'aura' }, g), head: el('circle', { r: 3.5 }, g) };
+        c = comets[i] = { g, tail: el('path', { class: 'tail' }, g), halo: el('circle', { r: 6, class: 'aura' }, g), head: el('circle', { r: 3 }, g) };
       }
       const forward = m.from < m.to;
-      const path = curves[forward ? `${m.from}-${m.to}` : `${m.to}-${m.from}`];
+      const path = curves[key(m)];
       const k = 1 - Math.max(0, m.left) / m.total;
       const spot = (t) => at(path, forward ? t : 1 - t);
       const head = spot(k);
@@ -156,12 +205,13 @@
         dot.setAttribute('cx', head.x);
         dot.setAttribute('cy', head.y);
       }
-      const kind = /ote/.test(m.type) ? 'vote' : m.type === 'appendReply' ? 'reply' : 'append';
-      attr(c.g, 'class', `msg ${kind}`);
+      attr(c.g, 'class', `msg ${kindOf(m)}`);
     });
     comets.forEach((c, i) => { if (i >= flying.length) attr(c.g, 'class', 'msg off'); });
     text($('partition').querySelector('.lbl'), sim.partitioned() ? 'Heal' : 'Partition');
   }
+
+  narrow.addEventListener('change', () => { layout(); render(); });
 
   // ---- autoplay, until the first click ----
   let autoplay = !reduced;

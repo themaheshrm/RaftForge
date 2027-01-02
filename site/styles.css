@@ -108,10 +108,15 @@ h1 { font-size: clamp(2.75rem, 11vw, 4.5rem); line-height: 1.11; letter-spacing:
 .dots i { width: 10px; height: 10px; border-radius: 50%; background: rgba(255, 255, 255, .16); }
 .wtitle { color: var(--text); white-space: nowrap; }
 .autoplay { margin-left: auto; text-align: right; font-size: .72rem; }
-#cluster { display: block; width: 100%; max-width: 27rem; margin: .5rem auto 0; aspect-ratio: 440 / 436; }
+/* The drawing keeps its viewBox's shape (preserveAspectRatio "meet"), so
+   nothing is clipped at any width. Font sizes here are viewBox units. */
+#cluster { display: block; width: 100%; height: 300px; }
 #cluster text { text-anchor: middle; font-family: var(--mono); }
-.link { fill: none; stroke: rgba(148, 163, 184, .18); stroke-width: 1.2; }
-.link.cut { stroke: var(--fault); stroke-dasharray: 2 8; opacity: .55; }
+.link { fill: none; stroke: rgba(148, 163, 184, .08); stroke-width: 1; }
+.link.live { stroke: var(--leader); stroke-opacity: .35; filter: drop-shadow(0 0 2px currentColor); }
+.link.live.reply { stroke: var(--follower); }
+.link.live.vote { stroke: var(--candidate); }
+.link.cut { stroke: var(--fault); stroke-dasharray: 2 7; opacity: .4; }
 .node { color: var(--follower); }
 .node.leader { color: var(--leader); }
 .node.candidate, .node.precandidate { color: var(--candidate); }
@@ -119,45 +124,51 @@ h1 { font-size: clamp(2.75rem, 11vw, 4.5rem); line-height: 1.11; letter-spacing:
 .node .halo { display: none; }
 .node.leader .halo { display: inline; }
 .node .under { fill: var(--bg); }
-.node .body { fill: currentColor; fill-opacity: .2; stroke: currentColor; stroke-width: 2; }
-.node.precandidate .body { stroke-dasharray: 7 5; }
+.node .body { fill: currentColor; fill-opacity: .2; stroke: currentColor; stroke-width: 1.5; }
+.node.precandidate .body { stroke-dasharray: 6 4; }
 .node .timer { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; opacity: .55; }
-.node .cross { display: none; stroke: var(--fault); stroke-width: 4; stroke-linecap: round; }
+.node .cross { display: none; stroke: var(--fault); stroke-width: 3; stroke-linecap: round; }
 .node.down .cross { display: inline; }
-#cluster .name { fill: var(--text); font-size: 17px; font-weight: 700; }
-#cluster .node.down .name { fill: #94a3b8; paint-order: stroke; stroke: #111827; stroke-width: 5px; }
-#cluster .role { paint-order: stroke; stroke: #0d1426; stroke-width: 4px; fill: currentColor; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+#cluster .name { fill: var(--text); font-size: 13px; font-weight: 700; }
+#cluster .node.down .name { fill: #cbd5e1; paint-order: stroke; stroke: #111827; stroke-width: 4px; }
+.badge-bg { fill: #0d1426; stroke: currentColor; stroke-width: 1; }
+#cluster .badge-term { fill: var(--text); font-size: 9px; font-weight: 700; }
+#cluster .role { paint-order: stroke; stroke: #0d1426; stroke-width: 3px; fill: currentColor; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 #cluster .node.down .role { fill: var(--fault); }
-.entry rect { fill: #0d1426; stroke: rgba(148, 163, 184, .22); stroke-width: 1; }
-.entry.pending rect { stroke: var(--pending); stroke-width: 1.5; stroke-dasharray: 3 2; }
-.entry.committed rect { fill: var(--committed); stroke: var(--committed); }
-#cluster .entry text { font-size: 9px; font-weight: 700; fill: var(--text); }
-#cluster .entry.committed text { fill: #04231a; }
+#cluster .more { fill: var(--muted); font-size: 10px; text-anchor: start; }
+.entry { fill: #0d1426; stroke-width: 1.5; }
+.entry.none { display: none; }
+.entry.pending { stroke: var(--pending); stroke-dasharray: 3 2; }
+.entry.committed { fill: var(--committed); stroke: var(--committed); }
+.entry.pending.noop { stroke: #94a3b8; }
+.entry.committed.noop { fill: #64748b; stroke: #64748b; }
+.entry.overwritten { fill: var(--fault); stroke: var(--fault); }
 .msg { color: var(--leader); }
 .msg.reply { color: var(--follower); }
 .msg.vote { color: var(--candidate); }
 .msg.off { display: none; }
 .msg circle { fill: currentColor; }
 .msg .aura { opacity: .22; }
-.msg .tail { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; opacity: .45; }
-.log { -webkit-mask-image: linear-gradient(#000 75%, transparent); mask-image: linear-gradient(#000 75%, transparent); list-style: none; margin: 0; padding: .6rem 1rem; height: 6.9rem; overflow: hidden; border-top: 1px solid var(--line); background: rgba(0, 0, 0, .25); font: .74rem/1.55 var(--mono); color: var(--text); }
+.msg .tail { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; opacity: .45; }
+.log { list-style: none; margin: 0; padding: .35rem 1rem; height: 4.1rem; overflow: hidden; border-top: 1px solid var(--line); background: rgba(0, 0, 0, .25); font: .74rem/1.55 var(--mono); color: var(--text); }
 .log span { color: #b0bccf; }
 .log li:nth-child(2) { opacity: .85; }
 .log li:nth-child(3) { opacity: .75; }
-.log li:nth-child(n + 4) { opacity: .72; }
 .controls { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); }
-.controls button { display: flex; align-items: center; justify-content: center; gap: .5rem; min-height: 48px; padding: .25rem; font: 600 .85rem Inter, system-ui, sans-serif; color: var(--text); background: none; border: 0; border-left: 1px solid var(--line); cursor: pointer; }
+.controls button { display: flex; align-items: center; justify-content: center; gap: .5rem; min-height: 44px; padding: .25rem; font: 600 .85rem Inter, system-ui, sans-serif; color: var(--text); background: none; border: 0; border-left: 1px solid var(--line); cursor: pointer; }
 .controls button:first-child { border-left: 0; }
 .controls button:hover { background: rgba(255, 255, 255, .06); }
 .controls button:focus-visible { outline-offset: -3px; }
 kbd { font-size: .68rem; color: var(--muted); border: 1px solid var(--line-hi); border-bottom-width: 2px; border-radius: 4px; padding: 0 .3rem; }
-.legend { display: flex; flex-wrap: wrap; justify-content: center; gap: .1rem .9rem; list-style: none; margin: 0; padding: .55rem 1rem; border-top: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 .75rem; list-style: none; margin: 0; padding: .5rem 0 0; font-size: .72rem; line-height: 1.6; color: var(--muted); }
 .k.leader { color: var(--leader); }
 .k.follower { color: var(--follower); }
 .k.candidate { color: var(--candidate); }
 .k.down { color: var(--fault); }
 .k.pending { color: var(--pending); }
 .k.committed { color: var(--committed); }
+.k.noop { color: #94a3b8; }
+.k.overwritten { color: var(--fault); }
 .window .simnote { font-size: .8rem; line-height: 1.5; margin: .75rem 0 0; max-width: none; }
 .simnote strong { color: var(--text); }
 
@@ -313,8 +324,14 @@ footer p { margin: 0; }
   .wrap { padding: 0 1rem; }
   main > section { padding: 48px 0; }
   .hero { padding-top: 2.5rem; padding-bottom: 2rem; gap: 2.5rem; }
-  .controls button { flex-direction: column; gap: .15rem; font-size: .78rem; }
-  .log { font-size: .72rem; }
+  .controls button { font-size: .78rem; }
+  .controls kbd { display: none; }
+  /* the simulation window is about 320px tall here */
+  #cluster { height: auto; aspect-ratio: 360 / 246; }
+  .titlebar { padding: .4rem .75rem; }
+  .log { font-size: .68rem; height: 1.65rem; padding: .2rem .75rem; white-space: nowrap; }
+  .log li:nth-child(n + 2) { display: none; }
+  .legend { font-size: .68rem; gap: 0 .5rem; }
   .layout { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
   .layout dd { margin-bottom: .7rem; }
   figure, .table-box { padding: 1rem; }
