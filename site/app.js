@@ -8,7 +8,7 @@
   const fmt = (n) => n.toLocaleString('en-US');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const el = (tag, attrs = {}, ...kids) => {
-    const svg = ['g', 'rect', 'line', 'text'].includes(tag);
+    const svg = ['g', 'rect', 'line', 'text', 'svg', 'path'].includes(tag);
     const node = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
     node.append(...kids);
@@ -21,7 +21,24 @@
   }
 
   // ---- testing ----
-  for (const f of r.chaos.faults) $('faults').append(el('li', {}, f));
+  const ICONS = {
+    crash: 'M9 1 3 9h4l-1 6 7-9H9z',
+    restart: 'M13 8a5 5 0 1 1-2-4M11 1v3.5H7.5',
+    split: 'M6 2v12M10 2v12M1 8h3M12 8h3',
+    time: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zm0 3v3l2 2',
+    loss: 'M1 8h3m2.5 0h3m2.5 0h3',
+    loop: 'M8 8C5 3 1 5 2 8s4 5 6 0 5-3 6 0-3 5-6 0',
+  };
+  const iconFor = {
+    kill: 'crash', 'kill-leader': 'crash', 'crash-storm': 'crash', 'vote-crash': 'crash', restart: 'restart',
+    partition: 'split', bridge: 'split', 'isolate-leader': 'split', latency: 'time', pause: 'time',
+    'clock-skew': 'time', loss: 'loss', 'figure-8': 'loop',
+  };
+  for (const f of r.chaos.faults) {
+    const icon = el('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' },
+      el('path', { d: ICONS[iconFor[f] || 'crash'] }));
+    $('faults').append(el('li', {}, icon, f));
+  }
 
   const total = r.chaos.all.scenarios + r.chaos.membership.scenarios;
   const violations = r.chaos.all.violations + r.chaos.membership.violations;
@@ -34,7 +51,22 @@
   for (const [value, label] of tiles) {
     const dd = el('dd', {}, value === null ? '✓' : fmt(value));
     if (value) dd.dataset.count = value;
-    $('tiles').append(el('div', { class: 'tile' }, el('dt', {}, label), dd));
+    $('tiles').append(el('div', { class: value === violations || value === null ? 'tile pass' : 'tile' }, el('dt', {}, label), dd));
+  }
+
+  // ---- the strip under the hero ----
+  const writes = r.throughput.find((t) => t.nodes === 5 && t.workload === '100% writes').default[0];
+  const caughtBugs = r.bugs.filter((b) => b.caught > 0).length;
+  const proof = [
+    ['fault', fmt(total), 'fault scenarios', 'fault injection', total],
+    ['pass', fmt(violations), 'linearizability violations', 'checked by Porcupine'],
+    ['pass', `${caughtBugs}/${r.bugs.length}`, 'injected bugs caught', 'test of the tests'],
+    ['pass', `~${(writes / 1000).toFixed(1)}K`, 'writes/s', '5 nodes, median'],
+  ];
+  for (const [cls, value, label, tag, count] of proof) {
+    const num = el('strong', {}, value);
+    if (count) num.dataset.count = count;
+    $('proof').append(el('li', { class: `stat ${cls}` }, el('span', { class: 'tag' }, tag), num, el('span', { class: 'what' }, label)));
   }
   $('tiles-note').textContent = `In-memory backend. Race runs: go test -race -count=${r.race.count} ./...`;
 
@@ -46,9 +78,11 @@
   for (const b of r.bugs) {
     const [title, text] = bugText[b.id];
     $('bugs').append(el('li', { class: 'card bug' },
+      el('p', { class: 'badge' },
+        el('span', { class: 'was', 'aria-hidden': 'true' }, 'INJECTED'),
+        el('span', { class: 'now' }, `CAUGHT ${b.caught}/${b.of}`)),
       el('h4', {}, title), el('p', {}, text),
-      el('p', { class: 'rate' }, el('strong', {}, `${b.caught}/${b.of}`), ' scenarios caught it'),
-      el('span', { class: 'stamp' }, 'CAUGHT')));
+      el('p', { class: 'rate' }, el('strong', {}, `${b.caught}/${b.of}`), ' scenarios caught it')));
   }
 
   // ---- performance ----
@@ -58,8 +92,9 @@
     body.append(el('tr', {}, el('th', { scope: 'row' }, `${t.nodes}, ${t.workload}`), cell(t.baseline), cell(t.default)));
   }
 
-  const W = 360;
-  const BAR = 250; // widest bar, leaving room for its label
+  // A wider drawing on wide screens, so that the text keeps its size.
+  const W = matchMedia('(min-width: 40rem)').matches ? 560 : 340;
+  const BAR = W - 56; // widest bar, leaving room for its label
   const max = Math.max(...r.throughput.map((t) => t.default[2]));
   const x = (v) => (v / max) * BAR;
   const chart = $('chart');
@@ -67,11 +102,12 @@
   r.throughput.forEach((t, i) => {
     const y = i * 62;
     chart.append(el('text', { x: 0, y: y + 14, class: 'group' }, `${t.nodes} nodes, ${t.workload}`));
-    [['base', t.baseline, 20], ['def', t.default, 38]].forEach(([cls, [mid, lo, hi], dy]) => {
+    [['base', t.baseline, 21], ['def', t.default, 39]].forEach(([cls, [mid, lo, hi], dy]) => {
+      const mark = y + dy + 7;
       chart.append(
-        el('rect', { x: 0, y: y + dy, width: Math.max(2, x(mid)), height: 14, rx: 3, class: cls }),
-        el('line', { x1: x(lo), x2: x(hi), y1: y + dy + 7, y2: y + dy + 7, class: 'whisker' }),
-        el('text', { x: Math.max(x(hi), x(mid)) + 6, y: y + dy + 11, class: 'value' }, fmt(mid)),
+        el('rect', { x: 0, y: y + dy, width: Math.max(2, x(mid)), height: 14, rx: 3, class: cls, style: `--i:${i}` }),
+        el('path', { d: `M${x(lo)} ${mark}H${x(hi)}M${x(lo)} ${mark - 4}v8M${x(hi)} ${mark - 4}v8`, class: 'whisker' }),
+        el('text', { x: Math.max(x(hi), x(mid)) + 8, y: y + dy + 11, class: 'value' }, fmt(mid)),
       );
     });
   });
@@ -83,7 +119,7 @@
   }
   const p = r.pauses;
   $('not-reported').textContent = `Write and mixed p99 are not reported. On the benchmark disk, fsync stalls paused commits for ${p.minSec}–${p.maxSec} s at a time, so a p99 would mostly say whether a stall fell inside the measurement. The cause of the stalls is not established.`;
-  $('stall-story').textContent = `I blamed slow runs on too much load. Later runs that recorded disk counters showed fsync stalls of ${p.minSec}–${p.maxSec} s, the likelier cause.`;
+  $('stall-story').textContent = `Later runs that recorded disk counters showed fsync stalls of ${p.minSec}–${p.maxSec} s, the likelier cause.`;
   const s = r.setup;
   $('setup').textContent = `One laptop (${s.cpu}), WSL2, ext4, fsync on; all nodes and the load generator on it, over loopback. ${s.clients} clients, ${s.valueBytes}-byte values, ${fmt(s.keys)} keys, ${s.warmupSec} s warmup, ${s.measuredSec} s measured, ${s.runs} runs per cell.`;
 
@@ -113,26 +149,47 @@
   document.addEventListener('visibilitychange', tab);
   tab();
 
-  // ---- count-up and stamps, once, on scroll ----
-  if (!reduced) {
-    const once = new IntersectionObserver((entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        once.unobserve(e.target);
-        if (e.target.classList.contains('stamp')) {
-          e.target.classList.add('go');
-          continue;
-        }
-        const end = Number(e.target.dataset.count);
-        const start = performance.now();
-        const tick = (now) => {
-          const k = Math.min(1, (now - start) / 1200);
-          e.target.textContent = fmt(Math.floor(end * (1 - (1 - k) ** 3)));
-          if (k < 1) requestAnimationFrame(tick);
-        };
-        requestAnimationFrame(tick);
-      }
-    }, { threshold: 0.6 });
-    for (const node of document.querySelectorAll('[data-count], .stamp')) once.observe(node);
+  // ---- scroll reveals, count-up, chart and bug badges, each once ----
+  // Without this (reduced motion, or no observer) everything shows finished.
+  if (reduced) return;
+
+  function countUp(node) {
+    const end = Number(node.dataset.count);
+    const start = performance.now();
+    const tick = (now) => {
+      const k = Math.max(0, Math.min(1, (now - start) / 1200));
+      node.textContent = fmt(Math.floor(end * (1 - (1 - k) ** 3)));
+      if (k < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
   }
+
+  const once = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const t = e.target;
+      once.unobserve(t);
+      // One element can be both: a bug card fades in and then flips its badge.
+      if (t.dataset.count) countUp(t);
+      if (t.classList.contains('wait')) t.classList.replace('wait', 'go');
+      if (t.classList.contains('reveal')) t.classList.add('in');
+    }
+  }, { threshold: 0.2 });
+
+  const groups = 'main > section > .wrap, .proof, .bento, .split, #bugs, .incidents';
+  for (const group of document.querySelectorAll(groups)) {
+    const kids = [...group.children].filter((k) => !k.matches('.bento, .split, #bugs, .incidents, .sr'));
+    kids.forEach((kid, i) => {
+      // What is already on screen stays put.
+      if (kid.getBoundingClientRect().top < innerHeight) return;
+      kid.style.setProperty('--i', i);
+      kid.classList.add('reveal');
+      once.observe(kid);
+    });
+  }
+  for (const node of [chart, ...document.querySelectorAll('.bug')]) {
+    node.classList.add('wait');
+    once.observe(node);
+  }
+  for (const node of document.querySelectorAll('[data-count]')) once.observe(node);
 })();
